@@ -16,6 +16,10 @@ Version 1.0.2
   - A target that has rules but no recipes, such as (: "all" '("foo")),
     still passes once its prerequisites are built, unless a suffix
     rule applies to it.  To rule that out, give it the recipe #t.
+  - When several suffix rules apply to a target, they are tried in
+    the order in which they were defined, as in POSIX make.  They used
+    to be tried in reverse order.  The built-in suffix rules are tried
+    after the rules of the script.
   - When two target rules for the same target both have recipes, a
     warning is printed.  The later rule's recipes are used, as before,
     but now the prerequisites of both rules count.

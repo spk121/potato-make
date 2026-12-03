@@ -522,9 +522,15 @@ A suffix rule applies to a target only if the corresponding source
 file exists, or can itself be made by some other rule.  So with rules
 for both @samp{.y} to @samp{.c} and @samp{.c} to @samp{.o}, the
 target @file{foo.o} can be built from a hand-written @file{foo.c}, or
-from a @file{foo.y} by way of a generated @file{foo.c}.  If several
-suffix rules apply to a target, they are tried in turn until one
-succeeds.
+from a @file{foo.y} by way of a generated @file{foo.c}.
+
+If several suffix rules apply to a target, they are tried in the order
+in which they were defined in the script, until one succeeds.  So when
+both @file{foo.c} and @file{foo.f} exist, @file{foo.o} is made by
+whichever of the @samp{.c} to @samp{.o} and @samp{.f} to @samp{.o}
+rules comes first.  The built-in suffix rules are tried after all of
+the rules of the script, so a rule in the script takes the place of
+the built-in rule for the same suffixes.
 
 Example suffix rules:
 
@@ -906,7 +912,9 @@ stops.
 @chapter Built-in Rules and Makevars
 
 If the @option{--builtins} option is given, the following makevars
-and suffix rules are present by default.
+and suffix rules are present by default.  The built-in suffix rules
+are tried in the order shown, after any suffix rules that the script
+defines.
 
 The built-in makevars:
 

@@ -514,6 +514,70 @@ if it doesn't raise one."
      (list result (commands)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; The order of suffix rules
+
+(test-equal "Suffix rules are tried in the order they were defined."
+  '(#t ("from-c foo.c"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (touch "foo.f" old)
+   (touch "foo.s" old)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "from-c" $<))
+   (-> ".f" ".o" (~ "from-f" $<))
+   (-> ".s" ".o" (~ "from-s" $<))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "A suffix rule whose source is missing is passed over."
+  '(#t ("from-f foo.f"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.f" old)
+   (touch "foo.s" old)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "from-c" $<))
+   (-> ".f" ".o" (~ "from-f" $<))
+   (-> ".s" ".o" (~ "from-s" $<))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "The first of two suffix rules for the same suffixes is used."
+  '(#t ("first foo.c"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "first" $<))
+   (-> ".c" ".o" (~ "second" $<))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "A suffix rule of the script is tried before the built-in rules."
+  ;; There is a built-in rule for ".c" to ".o", and built-in rules are
+  ;; defined before any rule of the script.
+  '(#t ("from-f foo.f"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (touch "foo.f" old)
+   (initialize '("test" "--verbosity=0" "--builtins"))
+   (-> ".f" ".o" (~ "from-f" $<))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "A suffix rule of the script replaces the built-in rule for the same suffixes."
+  '(#t ("mine foo.c"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (initialize '("test" "--verbosity=0" "--builtins"))
+   (-> ".c" ".o" (~ "mine" $<))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Target rules that have no recipes
 
 (test-equal "A rule with no recipes adds prerequisites to a suffix rule."
@@ -783,8 +847,8 @@ then fails."
      (list result (commands)))))
 
 (test-equal "With -k, a suffix rule still stops at the first usable source."
-  ;; The suffix rule that was defined last is tried first.
-  '(#t ("from-f foo.f"))
+  ;; The suffix rule that was defined first is tried first.
+  '(#t ("from-c foo.c"))
   (in-temp-dir
    (use-stub-system!)
    (touch "foo.c" old)

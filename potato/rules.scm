@@ -243,8 +243,18 @@ adds PREREQUISITES to the prerequisites of the target NAME."
   (priority      suffix-rule-get-priority
                  suffix-rule-set-priority!))
 
-;; The list of all registered suffix rules in order of importance
+;; The list of all registered suffix rules, most recently defined
+;; first.
 (define %suffix-rules '())
+
+(define (suffix-rules-in-order)
+  "The suffix rules in the order in which they are to be tried: the
+rules defined by the script, in the order they were defined, and then
+the built-in rules, in the order they were defined."
+  (stable-sort (reverse %suffix-rules)
+               (lambda (a b)
+                 (< (suffix-rule-get-priority a)
+                    (suffix-rule-get-priority b)))))
 
 (define (suffix-rule source target . recipes)
   "Register a suffix rule"
@@ -574,7 +584,12 @@ newer than it is."
     (~ ($~ LEX) ($~ LFLAGS) $<)
     (~ "mv lex.yy.c" $@))
   (-> ".scm" ".go"
-    (~ ($~ GUILD) "compile" ($~ GFLAGS) $<)))
+    (~ ($~ GUILD) "compile" ($~ GFLAGS) $<))
+  ;; Every rule so far is a built-in rule.  Mark them as such, so that
+  ;; the rules defined by the script are tried before them.
+  (for-each (lambda (rule)
+              (suffix-rule-set-priority! rule 2))
+            %suffix-rules))
 
 (define (run-target-rule! node)
   "Runs the (singular) target rule associated with this node."
@@ -976,10 +991,11 @@ list of names of the targets that led to this one, innermost first."
                    (node-set-children! node
                                        (cons child
                                              (node-get-children node))))))))
-         %suffix-rules)
+         (suffix-rules-in-order))
 
         ;; The matching suffix rules were accumulated in reverse order.
-        ;; FIXME: First matching rule has highest priority? Or is last better?
+        ;; As in POSIX make, the rule that was defined first has the
+        ;; highest priority.
         (node-set-rules! node (reverse (node-get-rules node)))
         (node-set-children! node (reverse (node-get-children node)))
 
