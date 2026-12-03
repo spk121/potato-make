@@ -1,7 +1,7 @@
 dnl Process this file with autoconf to produce a configure script.
 
 AC_PREREQ([2.69])
-AC_INIT([Potato Make], [1.0.1], [https://github.com/spk121/potato-make/issues],
+AC_INIT([Potato Make], [1.0.2], [https://github.com/spk121/potato-make/issues],
         [potato-make], [https://github.com/spk121/potato-make])
 
 AC_CONFIG_AUX_DIR([build-aux])

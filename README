@@ -1,7 +1,7 @@
 Potato Make
 ===========
 
-Version 1.0.1
+Version 1.0.2
 
 Potato Make is a build tool written in Guile Scheme.  It is a library
 that aims to simplify the task of maintaining, updating, and

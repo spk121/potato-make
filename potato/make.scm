@@ -31,7 +31,7 @@
                install-alternate-system-driver
                               ))
 
-(define %version "1.0.1")
+(define %version "1.0.2")
 (define %registered-extension-ids '())
 (define %extension-option-spec '())
 (define %extension-help-lines '())
