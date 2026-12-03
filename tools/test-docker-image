@@ -1,0 +1,140 @@
+#!/bin/sh
+# Smoke-test a Potato Make container image: check that Guile in it can
+# load the modules, and that a build script in a directory mounted at
+# /work builds what it should, as the README describes.
+#
+#   tools/test-docker-image IMAGE
+#
+# Exits nonzero if any check fails, or any container exits nonzero.
+
+set -eu
+
+if [ $# -ne 1 ]; then
+    echo "usage: $0 IMAGE" >&2
+    exit 2
+fi
+image=$1
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+status=0
+
+fail () {
+    echo "FAIL: $1" >&2
+    status=1
+}
+
+check () {
+    # check NAME FILE PATTERN: FILE must contain PATTERN
+    if [ -f "$2" ] && grep -q "$3" "$2"; then
+        echo "PASS: $1"
+    else
+        fail "$1"
+    fi
+}
+
+check_not () {
+    # check_not NAME FILE PATTERN: FILE must exist and not contain PATTERN
+    if [ -f "$2" ] && ! grep -q "$3" "$2"; then
+        echo "PASS: $1"
+    else
+        fail "$1"
+    fi
+}
+
+# Run a build script in the mounted /work directory.  As the README
+# suggests, run as the calling user, so the files are theirs.
+run_script () {
+    docker run --rm --user "$(id -u):$(id -g)" -v "$work:/work" "$image" \
+        guile -s "$@"
+}
+
+echo "Testing $image"
+
+# The modules, loaded with no load path settings, from compiled files
+docker run --rm "$image" guile -c '
+  (use-modules (potato make) (potato lib) (potato configure))
+  (display (if (%search-load-path "potato/make") "source-found" "no-source"))
+  (newline)
+  (display (if (search-path %load-compiled-path "potato/make.go")
+               "compiled-found" "no-compiled"))
+  (newline)' > "$work/modules.out" \
+    || fail "the modules container exited with status $?"
+check "Guile finds the modules" "$work/modules.out" '^source-found$'
+check "Guile finds the compiled modules" "$work/modules.out" '^compiled-found$'
+
+# A build script: a target rule, a suffix rule and a makevar
+cat > "$work/makefile.scm" <<'SCM'
+(use-modules (potato make))
+(initialize)
+(:= GREETING "hello")
+(: "all" '("greeting.txt" "shout.out"))
+(: "greeting.txt" '("name.in")
+   (~ "echo" ($ GREETING) "$(cat" $< ")" ">" $@))
+(-> ".in" ".out"
+    (~ "tr a-z A-Z <" $< ">" $@))
+(exit (execute))
+SCM
+echo world > "$work/name.in"
+echo quiet > "$work/shout.in"
+
+run_script makefile.scm --version > "$work/version.out" \
+    || fail "the --version container exited with status $?"
+check "a script reports the version of Potato Make" "$work/version.out" \
+      'potato make [0-9]'
+
+run_script makefile.scm > "$work/first.out" \
+    || fail "the build's container exited with status $?"
+check "a target rule builds its file in /work" "$work/greeting.txt" \
+      '^hello world$'
+check "a suffix rule builds its file in /work" "$work/shout.out" '^QUIET$'
+if [ -O "$work/greeting.txt" ]; then
+    echo "PASS: the files belong to the calling user"
+else
+    fail "the files belong to the calling user"
+fi
+
+run_script makefile.scm > "$work/second.out" \
+    || fail "the second build's container exited with status $?"
+check_not "a second build has nothing to do" "$work/second.out" 'echo\|tr a-z'
+
+run_script makefile.scm GREETING=goodbye greeting.txt --jobs=1 \
+    > "$work/third.out" \
+    || fail "the third build's container exited with status $?"
+check_not "an up-to-date target is not rebuilt" "$work/greeting.txt" goodbye
+
+# A failing recipe makes the script, and so the container, fail
+cat > "$work/failing.scm" <<'SCM'
+(use-modules (potato make))
+(initialize)
+(: "all" '() "exit 3")
+(exit (execute))
+SCM
+if run_script failing.scm > "$work/failing.out" 2>&1; then
+    fail "a failed build exits with a nonzero status"
+else
+    echo "PASS: a failed build exits with a nonzero status"
+fi
+
+# A parallel build: each of the two commands waits for the other to
+# have started, so they only succeed if they run at the same time.
+cat > "$work/parallel.scm" <<'SCM'
+(use-modules (potato make))
+(initialize)
+(define (rendezvous me other)
+  (string-append
+   "touch " me ".started; "
+   "n=0; while [ ! -f " other ".started ]; do "
+   "n=$((n+1)); [ $n -gt 100 ] && exit 1; sleep 0.05; done; "
+   "echo " me " met " other))
+(: "all" '("a" "b") "echo together > parallel.done")
+(: "a" '() (rendezvous "a" "b"))
+(: "b" '() (rendezvous "b" "a"))
+(exit (execute))
+SCM
+run_script parallel.scm --jobs=2 > "$work/parallel.out" \
+    || fail "the parallel build's container exited with status $?"
+check "two jobs run at the same time" "$work/parallel.done" '^together$'
+check "the output of the commands is passed on" "$work/parallel.out" \
+      '^a met b$'
+
+exit $status

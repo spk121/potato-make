@@ -23,6 +23,14 @@ Version 1.0.2
     --color=always|never|auto overrides it.  Colors and such
     characters used to appear in all output, unless --ascii was given.
 
+* Build system and distribution
+
+  - There is a Dockerfile for a container image that has Guile 3.0 and
+    Potato Make installed.  The image is published for each release at
+    ghcr.io/spk121/potato-make.
+  - The release tarball, with its checksum and signature, is built and
+    attached to the GitHub release by a workflow.
+
 * Changes: rules
 
   - A target rule that has no recipes now only adds prerequisites to

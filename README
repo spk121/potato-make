@@ -21,6 +21,23 @@ Installation
 When building from a Git checkout, run "autoreconf -vif" first.  See
 the file INSTALL for the requirements and the details.
 
+Trying It with Docker
+---------------------
+
+Each release is also published as a container image that has Guile 3.0
+and Potato Make installed.  To run a build script that is in the
+current directory, as yourself, so that the files it writes are yours:
+
+    docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" \
+      ghcr.io/spk121/potato-make guile -s makefile.scm
+
+With no command, the container starts a Guile REPL in /work.  The
+image has no compilers in it: to build a real project, start your own
+image from it and add the tools that your build script runs.
+
+To build the image yourself, run "docker build -t potato-make ." in
+the source directory.
+
 A First Build Script
 --------------------
 

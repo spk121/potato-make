@@ -1,0 +1,96 @@
+# Build, check and sign the source tarball, and attach it to the GitHub
+# release for a tag.  Runs when a release tag is pushed, or by hand
+# (Actions > Release > Run workflow) for a tag that already exists.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'        # Trigger on tags like v1.2.3
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (it must already exist)'
+        required: true
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+  TZ: America/Los_Angeles
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+permissions:
+  contents: write   # create the release and attach files to it
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y guile-3.0 guile-3.0-dev autoconf automake pkg-config texinfo
+
+      - name: Bootstrap and generate configure
+        run: autoreconf -vif
+
+      - name: Configure
+        run: ./configure
+
+      # The version in configure.ac is the version in the tarball's
+      # name, so a tag that doesn't match it is a mistake.
+      - name: Check that the tag matches the version
+        run: |
+          version=$(sed -n 's/^PACKAGE_VERSION = //p' Makefile)
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG doesn't match version $version in configure.ac"
+            exit 1
+          fi
+
+      - name: Make distcheck
+        run: make distcheck
+
+      - name: Import GPG signing key
+        id: import_gpg
+        continue-on-error: true
+        uses: crazy-max/ghaction-import-gpg@v7
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+          git_config_global: true
+          git_user_signingkey: true
+
+      - name: Find the distribution tarball
+        id: dist
+        run: |
+          TAR_FILE=$(ls potato-make-*.tar.gz | head -n1)
+          echo "tar_file=$TAR_FILE" >> $GITHUB_OUTPUT
+          echo "Found tarball: $TAR_FILE"
+
+      - name: Generate checksums
+        run: |
+          sha256sum ${{ steps.dist.outputs.tar_file }} > ${{ steps.dist.outputs.tar_file }}.sha256
+
+      - name: Sign the distribution tarball with GPG
+        continue-on-error: true
+        run: |
+          if [ -f "${{ steps.dist.outputs.tar_file }}" ]; then
+            gpg --armor --detach-sign ${{ steps.dist.outputs.tar_file }}
+          fi
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            ${{ steps.dist.outputs.tar_file }}
+            ${{ steps.dist.outputs.tar_file }}.asc
+            ${{ steps.dist.outputs.tar_file }}.sha256
+          tag_name: ${{ env.TAG }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

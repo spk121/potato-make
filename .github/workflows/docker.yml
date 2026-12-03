@@ -1,0 +1,118 @@
+# Build the Docker image (Guile 3.0 with Potato Make installed),
+# smoke-test it, push it to ghcr.io/<owner>/<repo>, attest where it was
+# built, then test the pushed image again as a user would pull it.
+# Runs when a release tag is pushed, or by hand (Actions > Docker > Run
+# workflow) for a tag that already exists.
+name: Docker
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build (it must already exist)'
+        required: true
+      latest:
+        description: 'Also tag the image as latest (untick for an old release)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write      # push the image to ghcr.io
+  attestations: write  # record the build provenance attestation
+  id-token: write      # sign the attestation (with a Sigstore certificate)
+
+# Runs for the same tag (say, a tag push and a manual re-run) wait for
+# each other, so one can't overwrite the image another is testing.
+concurrency:
+  group: docker-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      # a tag push always moves latest; a manual run only when asked
+      LATEST: ${{ github.event_name == 'push' || inputs.latest }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      # Build into the local Docker daemon first, so the image is tested
+      # before anything is pushed.  (The test suite also runs during the
+      # build, in the Dockerfile's build stage.)  The labels are the
+      # standard OCI ones; the source label also links the package to this
+      # repository on GitHub.
+      #
+      # --provenance=false: otherwise BuildKit adds an attestation manifest,
+      # making the pushed image an image index, and ghcr.io then looks for
+      # the description in the index's annotations, not in these labels.
+      # The build's provenance is attested below instead.
+      - name: Build
+        run: |
+          docker build --pull --provenance=false -t "$IMAGE:$TAG" \
+            --label "org.opencontainers.image.title=potato-make" \
+            --label "org.opencontainers.image.description=Guile 3.0 with Potato Make, a build tool written in Guile Scheme" \
+            --label "org.opencontainers.image.url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.version=$TAG" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --label "org.opencontainers.image.licenses=MIT" \
+            .
+
+      - name: Test the built image
+        run: tools/test-docker-image "$IMAGE:$TAG"
+
+      - name: Log in to ghcr.io
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # The digest is the one the registry reported for this run's push:
+      # the attestation names it, and the last test pulls it.
+      - name: Push
+        id: push
+        run: |
+          set -o pipefail   # so a failed push isn't hidden by tee
+          docker push "$IMAGE:$TAG" | tee push.log
+          digest=$(sed -n "s/^$TAG: digest: \(sha256:[0-9a-f]\{64\}\) .*/\1/p" push.log)
+          if [ -z "$digest" ]; then
+            echo "::error::no digest in the output of docker push"
+            exit 1
+          fi
+          if [ "$LATEST" = true ]; then
+            docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
+          echo "Pushed $IMAGE@$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      # An unforgeable statement of which workflow, commit and repository
+      # built the image, kept in GitHub's attestation store (the
+      # repository's Attestations page).  Check it with
+      #   gh attestation verify oci://ghcr.io/OWNER/REPO:TAG --owner OWNER
+      # It isn't also pushed to the registry: ghcr.io would store it as a
+      # second package version, tagged sha256-<digest of the image>.
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+
+      # Remove the local copies, so this test pulls the pushed image from
+      # the registry, as someone trying Potato Make would.
+      - name: Test the pushed image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          docker image rm "$IMAGE:$TAG"
+          [ "$LATEST" != true ] || docker image rm "$IMAGE:latest"
+          tools/test-docker-image "$IMAGE@$DIGEST"

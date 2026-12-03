@@ -1,0 +1,9 @@
+.git
+.github
+autom4te.cache
+build-aux
+potato-make-*
+*.tar.gz
+*.go
+*.log
+*.trs
