@@ -25,6 +25,7 @@ Version 1.0.2
 
 * Build system and distribution
 
+  - GNU Guile 3.0 is required.  Guile 2.2 is no longer supported.
   - There is a Dockerfile for a container image that has Guile 3.0 and
     Potato Make installed.  The image is published for each release at
     ghcr.io/spk121/potato-make.

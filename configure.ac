@@ -16,7 +16,7 @@ AC_PROG_INSTALL
 AC_PROG_MKDIR_P
 
 # From guile.m4, which is shipped with the Guile development files.
-GUILE_PKG([3.0 2.2])
+GUILE_PKG([3.0])
 GUILE_PROGS
 
 AC_ARG_ENABLE([guild],

@@ -113,7 +113,8 @@ standard Scheme variables.
 @node Installation
 @chapter Installation
 
-Potato Make requires GNU Guile, version 2.2 or 3.0.  It is built with
+Potato Make requires GNU Guile, version 3.0.  Parallel builds need
+version 3.0.9 or later (@pxref{Parallel Builds}).  It is built with
 the usual GNU build system commands.
 
 @example
