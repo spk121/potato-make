@@ -175,6 +175,36 @@ return them in a list."
          str))
    lst))
 
+(define (parse-jobs str)
+  "Returns the number of jobs that STR asks for.  If it isn't a
+positive integer, prints a warning and returns #f."
+  (let ((jobs (string->number str)))
+    (if (and jobs (exact-integer? jobs) (positive? jobs))
+        jobs
+        (begin
+          (format (current-error-port)
+                  "Warning: ignoring invalid number of jobs ~s.~%" str)
+          #f))))
+
+(define (parse-color str)
+  "Returns the color setting that STR asks for, as a symbol.  If it
+isn't one, prints a warning and returns #f."
+  (if (member str '("always" "never" "auto"))
+      (string->symbol str)
+      (begin
+        (format (current-error-port)
+                "Warning: ignoring invalid color setting ~s.~%" str)
+        #f)))
+
+(define (token-value tokens key)
+  "Returns the value of the last of TOKENS that has the form
+KEY=VALUE, or #f if there is none."
+  (let ((prefix (string-append key "=")))
+    (any (lambda (token)
+           (and (string-prefix? prefix token)
+                (substring token (string-length prefix))))
+         (reverse tokens))))
+
 (define* (initialize #:optional
                      (arguments #f))
   "Set up the options, rules, and makevars. If ARGUMENTS
@@ -244,7 +274,13 @@ arguments."
             (when (member "strict" tokens)
               (set! %opt-strict #t))
             (when (member "no-execution" tokens)
-              (set! %opt-no-execution #t))))))
+              (set! %opt-no-execution #t))
+            (let ((jobs (token-value tokens "jobs")))
+              (when jobs
+                (set! %opt-jobs (or (parse-jobs jobs) %opt-jobs))))
+            (let ((color (token-value tokens "color")))
+              (when color
+                (set! %opt-color (or (parse-color color) %opt-color))))))))
 
     ;; Now the bulk of the command-line options.
     (when (option-ref options 'verbosity #f)
@@ -260,21 +296,13 @@ arguments."
     (when (option-ref options 'no-execution #f)
       (set! %opt-no-execution #t))
     (when (option-ref options 'jobs #f)
-      (let ((jobs (string->number (option-ref options 'jobs #f))))
-        (if (and jobs (exact-integer? jobs) (positive? jobs))
-            (set! %opt-jobs jobs)
-            (format (current-error-port)
-                    "Warning: ignoring invalid number of jobs ~s.~%"
-                    (option-ref options 'jobs #f)))))
+      (set! %opt-jobs (or (parse-jobs (option-ref options 'jobs #f))
+                          %opt-jobs)))
     (when (option-ref options 'ascii #f)
       (set! %opt-ascii #t))
     (when (option-ref options 'color #f)
-      (let ((color (option-ref options 'color #f)))
-        (if (member color '("always" "never" "auto"))
-            (set! %opt-color (string->symbol color))
-            (format (current-error-port)
-                    "Warning: ignoring invalid color setting ~s.~%"
-                    color))))
+      (set! %opt-color (or (parse-color (option-ref options 'color #f))
+                           %opt-color)))
     (when (option-ref options 'strict #f)
       (set! %opt-strict #t))
 

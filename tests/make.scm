@@ -157,6 +157,66 @@ what was printed."
     (output-with-makeflags "silent FOO=BAR" "-e")
     ($ FOO)))
 
+(define (jobs-setting)
+  (@@ (potato rules) %jobs))
+
+(define escape (string #\escape))
+
+(test-equal "MAKEFLAGS 'jobs=N' is honored."
+  4
+  (begin
+    (output-with-makeflags "silent jobs=4" "-e")
+    (jobs-setting)))
+
+(test-equal "The command line overrides the jobs from MAKEFLAGS."
+  2
+  (begin
+    (output-with-makeflags "silent jobs=4" "-e" "--jobs=2")
+    (jobs-setting)))
+
+(test-equal "MAKEFLAGS 'jobs=N' is ignored unless the environment is enabled."
+  1
+  (begin
+    (output-with-makeflags "jobs=4" "--verbosity=0")
+    (jobs-setting)))
+
+(test-equal "An invalid 'jobs=N' in MAKEFLAGS is ignored, with a warning."
+  '(1 #t)
+  (let ((warning (with-error-to-string
+                   (lambda ()
+                     (output-with-makeflags "silent jobs=many" "-e")))))
+    (list (jobs-setting)
+          (and (string-contains warning "Warning") #t))))
+
+(test-assert "MAKEFLAGS 'color=always' is honored."
+  (string-contains (output-with-makeflags "color=always" "-e") escape))
+
+(test-assert "The command line overrides the color from MAKEFLAGS."
+  (not (string-contains
+        (output-with-makeflags "color=always" "-e" "--color=never")
+        escape)))
+
+(test-assert "An invalid 'color=' in MAKEFLAGS is ignored, with a warning."
+  (string-contains
+   (with-error-to-string
+     (lambda ()
+       (output-with-makeflags "silent color=mauve" "-e")))
+   "Warning"))
+
+(test-assert "MAKEFLAGS 'ascii' is honored, and overrides 'color=always'."
+  (let ((out (output-with-makeflags "ascii color=always" "-e")))
+    (and (not (string-null? out))
+         (string-every (lambda (c)
+                         (or (char=? c #\newline)
+                             (and (char>=? c #\space) (char<? c #\delete))))
+                       out))))
+
+(test-equal "The 'jobs=' and 'color=' of MAKEFLAGS are not makevars."
+  '("" "" "BAR")
+  (begin
+    (output-with-makeflags "silent jobs=3 color=never FOO=BAR" "-e")
+    (list ($ jobs) ($ color) ($ FOO))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; execute
 

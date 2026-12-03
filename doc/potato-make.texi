@@ -358,9 +358,18 @@ following word tokens are recognized, and have the same effect as the
 corresponding command-line options: @samp{silent}, @samp{terse},
 @samp{verbose}, @samp{builtins}, @samp{ascii}, @samp{ignore-errors},
 @samp{continue-on-error}, @samp{strict}, and @samp{no-execution}.
-Options on the command line take precedence.  Tokens of the form
-@samp{VAR=VALUE} are imported as makevars, except for @samp{SHELL}
-and @samp{MAKEFLAGS} themselves.
+So are the tokens @samp{jobs=@var{n}} and @samp{color=@var{when}},
+which have the same effect as the options @option{--jobs} and
+@option{--color}.  Options on the command line take precedence.
+
+Any other token of the form @samp{VAR=VALUE} is imported as a makevar,
+except for @samp{SHELL} and @samp{MAKEFLAGS} themselves.  It follows
+that makevars named @samp{jobs} and @samp{color} can't be set by way
+of @env{MAKEFLAGS}.
+
+@example
+MAKEFLAGS="jobs=8 color=never CFLAGS=-O2" ./makefile.scm --environment
+@end example
 
 @item SHELL
 The @env{SHELL} environment variable is always ignored and never
