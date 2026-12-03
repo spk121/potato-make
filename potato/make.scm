@@ -340,10 +340,23 @@ arguments."
       %targets
       )))
 
-(define* (execute #:key (targets '()))
+(define* (execute #:key (targets '()) (exit? #t))
   "This function runs build actions.  TARGETS, if provided, is a list
 of target names to be executed.  If TARGETS is not provided, the
-targets listed on the parsed command-line are used."
+targets listed on the parsed command-line are used.
+
+When the build is over, this procedure exits, with a status of 0 if
+every target was built and of 1 otherwise, so that whatever ran the
+script learns whether the build succeeded.  If EXIT? is false, it
+returns instead: #t if every target was built, and #f otherwise."
+  (let ((passed? (execute-targets targets)))
+    (if exit?
+        (exit (if passed? 0 1))
+        passed?)))
+
+(define (execute-targets targets)
+  "Builds TARGETS, or the default targets.  Returns #t if every target
+was built, and #f otherwise."
 
   ;; First, let's figure out what targets we're building.
   (unless %initialized

@@ -35,6 +35,16 @@ Version 1.0.2
   - The release tarball, with its checksum and signature, is built and
     attached to the GitHub release by a workflow.
 
+* Changes: scripts
+
+  - The execute procedure now exits when the build is over, with
+    status 0 if every target was built and status 1 otherwise.  So a
+    script that ends with (execute) reports a failed build to whatever
+    ran it.  It used to return #t or #f, and such a script exited with
+    status 0 even when the build had failed.
+  - To have execute return #t or #f as before, in a script that has
+    more to do after the build, call it as (execute #:exit? #f).
+
 * Changes: rules
 
   - A target rule that has no recipes now only adds prerequisites to

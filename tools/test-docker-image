@@ -72,7 +72,7 @@ cat > "$work/makefile.scm" <<'SCM'
    (~ "echo" ($ GREETING) "$(cat" $< ")" ">" $@))
 (-> ".in" ".out"
     (~ "tr a-z A-Z <" $< ">" $@))
-(exit (execute))
+(execute)
 SCM
 echo world > "$work/name.in"
 echo quiet > "$work/shout.in"
@@ -107,7 +107,7 @@ cat > "$work/failing.scm" <<'SCM'
 (use-modules (potato make))
 (initialize)
 (: "all" '() "exit 3")
-(exit (execute))
+(execute)
 SCM
 if run_script failing.scm > "$work/failing.out" 2>&1; then
     fail "a failed build exits with a nonzero status"
@@ -129,7 +129,7 @@ cat > "$work/parallel.scm" <<'SCM'
 (: "all" '("a" "b") "echo together > parallel.done")
 (: "a" '() (rendezvous "a" "b"))
 (: "b" '() (rendezvous "b" "a"))
-(exit (execute))
+(execute)
 SCM
 run_script parallel.scm --jobs=2 > "$work/parallel.out" \
     || fail "the parallel build's container exited with status $?"

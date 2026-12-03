@@ -14,7 +14,7 @@
     (: "clean" '()
        (lambda ()
          (string=? ($@) "clean")))
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A phony target rule with no prerequisites defines $*."
   #t
@@ -23,7 +23,7 @@
     (: "clean" '()
        (lambda ()
          (string=? ($*) "clean")))
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A phony target rule with no prerequisites has empty string $<."
   #t
@@ -32,7 +32,7 @@
     (: "clean" '()
        (lambda ()
          (string-null? ($<))))
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A phony target rule with no prerequisites has null list $$?."
   #t
@@ -41,7 +41,7 @@
     (: "clean" '()
        (lambda ()
          (null? ($$?))))
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A phony target rule with no prerequisites has empty string $?."
   #t
@@ -50,7 +50,7 @@
     (: "clean" '()
        (lambda ()
          (string-null? ($?))))
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A phony target rule with no prerequisites has null list $$^."
   #t
@@ -59,7 +59,7 @@
     (: "clean" '()
        (lambda ()
          (null? ($$^))))
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A phony target rule with no prerequisites has empty string $^."
   #t
@@ -68,7 +68,7 @@
     (: "clean" '()
        (lambda ()
          (string-null? ($^))))
-    (execute)))
+    (execute #:exit? #f)))
 
 ;;;;;;;;;;;;;;;;
 
@@ -80,7 +80,7 @@
        (lambda ()
          (string=? ($@) "foo.exe")))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with a prerequisite defines $*."
   #t
@@ -90,7 +90,7 @@
        (lambda ()
          (string=? ($*) "foo")))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with a prerequisite defines $<."
   #t
@@ -100,7 +100,7 @@
        (lambda ()
          (string=? ($<) "foo.x")))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with a prerequisite defines $$?."
   #t
@@ -110,7 +110,7 @@
        (lambda ()
          (equal? ($$?) (list "foo.x"))))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with a prerequisite defines $?."
   #t
@@ -120,7 +120,7 @@
        (lambda ()
          (string=? ($?) "foo.x")))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with a prerequisite defines $$^."
   #t
@@ -130,7 +130,7 @@
        (lambda ()
          (equal? ($$?) (list "foo.x"))))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with a prerequisite defines $^."
   #t
@@ -140,7 +140,7 @@
        (lambda ()
          (string=? ($?) "foo.x")))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 ;;;;;;;;;;;;;;;;
 
@@ -153,7 +153,7 @@
          (string=? ($@) "foo.exe")))
     (: "foo.x" '() #t)
     (: "foo.y" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with multiple prerequisites defines $*."
   #t
@@ -164,7 +164,7 @@
          (string=? ($*) "foo")))
     (: "foo.x" '() #t)
     (: "foo.y" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with multiple prerequisites defines $<."
   #t
@@ -175,7 +175,7 @@
          (string=? ($<) "foo.x")))
     (: "foo.x" '() #t)
     (: "foo.y" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with multiple prerequisites defines $$?."
   #t
@@ -186,7 +186,7 @@
          (equal? ($$?) (list "foo.x" "foo.y"))))
     (: "foo.x" '() #t)
     (: "foo.y" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with multiple prerequisites defines $?."
   #t
@@ -197,7 +197,7 @@
          (string=? ($?) "foo.x foo.y")))
     (: "foo.x" '() #t)
     (: "foo.y" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with multiple prerequisites defines $$^."
   #t
@@ -208,7 +208,7 @@
          (equal? ($$?) (list "foo.x" "foo.y"))))
     (: "foo.x" '() #t)
     (: "foo.y" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A target rule with multiple prerequisites defines $^."
   #t
@@ -219,7 +219,7 @@
          (string=? ($?) "foo.x foo.y")))
     (: "foo.x" '() #t)
     (: "foo.y" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-assert "A target rule includes only newer prerequisites in $? and $$?."
   (let* ((base (number->string (getpid)))
@@ -247,7 +247,7 @@
                 (lambda ()
                   (and (equal? ($$?) (list newer-prereq))
                        (string=? ($?) newer-prereq))))
-             (execute #:targets (list target)))))
+             (execute #:exit? #f #:targets (list target)))))
       (for-each
        (lambda (f)
          (false-if-exception (delete-file f)))
@@ -265,7 +265,7 @@
           (format #t "BLAMMO ~A~%" ($@))
           (string=? ($@) "foo.y")))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A suffix rule with a prerequisite defines $*."
   #t
@@ -276,7 +276,7 @@
           (format #t "BLAMMO ~A~%" ($*))
           (string=? ($*) "foo")))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A suffix rule with a prerequisite defines $<."
   #t
@@ -287,7 +287,7 @@
           (format #t "BLAMMO ~A~%" ($<))
           (string=? ($<) "foo.x")))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A suffix rule with a prerequisite defines $$^."
   #t
@@ -298,7 +298,7 @@
           (format #t "BLAMMO ~A~%" ($$^))
           (equal? ($$^) (list "foo.x"))))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "A suffix rule with a prerequisite defines $^."
   #t
@@ -309,6 +309,6 @@
           (format #t "BLAMMO ~A~%" ($^))
           (equal? ($^) "foo.x")))
     (: "foo.x" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-exit "automatic-variables")

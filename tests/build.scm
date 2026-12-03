@@ -36,13 +36,13 @@
   (begin
     (initialize quiet)
     (: "all" '() "true")
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-assert "A shell command recipe that fails makes the target fail."
   (begin
     (initialize quiet)
     (: "all" '() "false")
-    (not (execute))))
+    (not (execute #:exit? #f))))
 
 (test-assert "A shell command recipe creates its target file."
   (in-temp-dir
@@ -50,7 +50,7 @@
    (initialize quiet)
    (: "out.txt" '("in.txt")
       (~ "cp" $< $@))
-   (and (execute)
+   (and (execute #:exit? #f)
         (file-exists? "out.txt"))))
 
 (test-equal "Recipes stop at the first failing command."
@@ -60,7 +60,7 @@
    (: "all" '()
       "false"
       "touch should-not-exist")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (file-exists? "should-not-exist")))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -75,7 +75,7 @@
    (touch "in" old)
    (initialize quiet)
    (: "out" '("in") "build out")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A target newer than its prerequisites is not rebuilt."
@@ -86,7 +86,7 @@
    (touch "out" new)
    (initialize quiet)
    (: "out" '("in") "build out")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A target older than a prerequisite is rebuilt."
@@ -97,7 +97,7 @@
    (touch "out" old)
    (initialize quiet)
    (: "out" '("in") "build out")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A target older than any one of its prerequisites is rebuilt."
@@ -109,7 +109,7 @@
    (touch "out" mid)
    (initialize quiet)
    (: "out" '("in1" "in2") "build out")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A target with no prerequisites is always built."
@@ -119,7 +119,7 @@
    (touch "out" new)
    (initialize quiet)
    (: "out" '() "build out")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A missing prerequisite without a rule fails the target."
@@ -128,7 +128,7 @@
    (use-stub-system!)
    (initialize quiet)
    (: "out" '("missing") "build out")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "$? lists only the prerequisites newer than the target."
@@ -143,7 +143,7 @@
         (lambda ()
           (set! seen (list ($?) ($$?)))
           #t))
-     (execute)
+     (execute #:exit? #f)
      seen)))
 
 (test-equal "Prerequisites are built before the target, in order."
@@ -156,7 +156,7 @@
    (: "prog" '("a.o" "b.o") "link prog")
    (: "a.o" '("a.c") "build a.o")
    (: "b.o" '("b.c") "build b.o")
-   (execute)
+   (execute #:exit? #f)
    (commands)))
 
 (test-equal "Only the out-of-date branch of the tree is rebuilt."
@@ -178,7 +178,7 @@
       (when (string=? cmd "build b.o")
         (touch "b.o" (+ new 10)))
       (stub-system-pass cmd)))
-   (execute)
+   (execute #:exit? #f)
    (commands)))
 
 (test-equal "A failed prerequisite stops the target from being built."
@@ -190,7 +190,7 @@
    (initialize quiet)
    (: "prog" '("a.o") "link prog")
    (: "a.o" '("a.c") "build a.o")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-error "A circular dependency raises an error."
@@ -199,7 +199,7 @@
     (initialize quiet)
     (: "a" '("b") #t)
     (: "b" '("a") #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Scheme procedure recipes
@@ -208,25 +208,25 @@
   (begin
     (initialize quiet)
     (: "all" '() (lambda () 0))
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-assert "A procedure recipe returning a non-zero integer fails."
   (begin
     (initialize quiet)
     (: "all" '() (lambda () 2))
-    (not (execute))))
+    (not (execute #:exit? #f))))
 
 (test-assert "A procedure recipe returning an unspecified value passes."
   (begin
     (initialize quiet)
     (: "all" '() (lambda () (if #f #f)))
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-assert "A recipe of #f always fails."
   (begin
     (initialize quiet)
     (: "all" '() #f)
-    (not (execute))))
+    (not (execute #:exit? #f))))
 
 (test-equal "Recipes run in order."
   '(1 2 3)
@@ -236,7 +236,7 @@
        (lambda () (set! seen (cons 1 seen)))
        (lambda () (set! seen (cons 2 seen)))
        (lambda () (set! seen (cons 3 seen))))
-    (execute)
+    (execute #:exit? #f)
     (reverse seen)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -250,7 +250,7 @@
    (initialize quiet)
    (: "all" '("foo.o"))
    (-> ".c" ".o" (~ "cc -c" $<))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A suffix rule does not rebuild an up-to-date target."
@@ -262,7 +262,7 @@
    (initialize quiet)
    (: "all" '("foo.o"))
    (-> ".c" ".o" (~ "cc -c" $<))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A suffix rule rebuilds a target older than its source."
@@ -274,7 +274,7 @@
    (initialize quiet)
    (: "all" '("foo.o"))
    (-> ".c" ".o" (~ "cc -c" $<))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A suffix rule fails when there is no source file."
@@ -284,7 +284,7 @@
    (initialize quiet)
    (: "all" '("foo.o"))
    (-> ".c" ".o" (~ "cc -c" $<))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "Suffix rules work when there are no target rules at all."
@@ -294,7 +294,7 @@
    (touch "foo.c" old)
    (initialize quiet)
    (-> ".c" ".o" (~ "cc -c" $<))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "Suffix rules chain through an intermediate file."
@@ -306,7 +306,7 @@
    (: "all" '("foo.o"))
    (-> ".y" ".c" (~ "yacc" $<))
    (-> ".c" ".o" (~ "cc -c" $<))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "An existing file is usable even if a suffix rule could, in
@@ -320,7 +320,7 @@ principle, make it from a source that does not exist."
    (: "all" '("foo.o"))
    (-> ".y" ".c" (~ "yacc" $<))
    (-> ".c" ".o" (~ "cc -c" $<))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "The built-in rules compile a C file."
@@ -330,7 +330,7 @@ principle, make it from a source that does not exist."
    (touch "foo.c" old)
    (initialize '("test" "--verbosity=0" "--builtins"))
    (: "all" '("foo.o"))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "The built-in rules compile a Fortran file."
@@ -340,7 +340,7 @@ principle, make it from a source that does not exist."
    (touch "foo.f" old)
    (initialize '("test" "--verbosity=0" "--builtins"))
    (: "all" '("foo.o"))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "The built-in rules turn a lex file into C using LFLAGS."
@@ -351,7 +351,7 @@ principle, make it from a source that does not exist."
    (initialize '("test" "--verbosity=0" "--builtins"
                  "LFLAGS=-X" "LDFLAGS=-WRONG"))
    (: "all" '("foo.c"))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A script-defined makevar overrides a built-in in a built-in rule."
@@ -362,7 +362,7 @@ principle, make it from a source that does not exist."
    (initialize '("test" "--verbosity=0" "--builtins"))
    (:= CC "clang")
    (: "all" '("foo.o"))
-   (execute)
+   (execute #:exit? #f)
    (commands)))
 
 (test-equal "A suffix rule with a multi-part target suffix defines $<, $* and $@."
@@ -376,7 +376,7 @@ principle, make it from a source that does not exist."
          (lambda ()
            (set! seen (list ($<) ($*) ($@)))
            #t))
-     (execute)
+     (execute #:exit? #f)
      seen)))
 
 (test-equal "A suffix rule with an empty target suffix keeps dots in the name."
@@ -390,7 +390,7 @@ principle, make it from a source that does not exist."
          (lambda ()
            (set! seen (list ($<) ($*) ($@)))
            #t))
-     (execute)
+     (execute #:exit? #f)
      seen)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -414,7 +414,7 @@ if it doesn't raise one."
    (: "a" '("gen") "build a")
    (: "b" '("gen") "build b")
    (: "gen" '("in") "build gen")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A build with a shared prerequisite is up to date after one run."
@@ -428,8 +428,8 @@ if it doesn't raise one."
                    (: "a" '("gen") (~ "cp" $< $@))
                    (: "b" '("gen") (~ "cp" $< $@))
                    (: "gen" '("in") (~ "cp" $< $@))))
-          (first (begin (rules) (execute)))
-          (second (begin (use-stub-system!) (rules) (execute))))
+          (first (begin (rules) (execute #:exit? #f)))
+          (second (begin (use-stub-system!) (rules) (execute #:exit? #f))))
      (list first second (commands)))))
 
 (test-equal "A shared prerequisite that fails is tried only once."
@@ -442,7 +442,7 @@ if it doesn't raise one."
    (: "a" '("gen") "build a")
    (: "b" '("gen") "build b")
    (: "gen" '("in") "build gen")
-   (let ((result (execute #:targets '("a" "b"))))
+   (let ((result (execute #:exit? #f #:targets '("a" "b"))))
      (list result (commands)))))
 
 (test-assert "A target that depends on itself is an error."
@@ -450,7 +450,8 @@ if it doesn't raise one."
    (use-stub-system!)
    (initialize quiet)
    (: "a" '("a") "build a")
-   (let ((message (circular-dependency-message execute)))
+   (let ((message (circular-dependency-message
+                   (lambda () (execute #:exit? #f)))))
      (and message
           (string-contains message "Circular dependency: a -> a")
           (null? (commands))))))
@@ -463,7 +464,8 @@ if it doesn't raise one."
    (: "a" '("b") "build a")
    (: "b" '("c") "build b")
    (: "c" '("a") "build c")
-   (let ((message (circular-dependency-message execute)))
+   (let ((message (circular-dependency-message
+                   (lambda () (execute #:exit? #f)))))
      (and message
           (string-contains message "Circular dependency: a -> b -> c -> a")
           (null? (commands))))))
@@ -479,7 +481,7 @@ if it doesn't raise one."
                     (if (= i 99) '() (list (name (1+ i))))
                     (string-append "build " (name i))))
                (iota 100)))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (length (commands)) (first (commands)) (last-command)))))
 
 (test-equal "A graph with a great many paths is built in reasonable time."
@@ -500,7 +502,7 @@ if it doesn't raise one."
                    (: (name "l" i) prereqs (string-append "build " (name "l" i)))
                    (: (name "r" i) prereqs (string-append "build " (name "r" i)))))
                (iota 40)))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (length (commands))))))
 
 (test-equal "Suffix rules that are each other's inverse don't form a cycle."
@@ -511,7 +513,7 @@ if it doesn't raise one."
    (initialize quiet)
    (-> ".a" ".b" (~ "a-to-b" $<))
    (-> ".b" ".a" (~ "b-to-a" $<))
-   (let ((result (execute #:targets '("foo.b"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.b"))))
      (list result (commands)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -528,7 +530,7 @@ if it doesn't raise one."
    (-> ".c" ".o" (~ "from-c" $<))
    (-> ".f" ".o" (~ "from-f" $<))
    (-> ".s" ".o" (~ "from-s" $<))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "A suffix rule whose source is missing is passed over."
@@ -541,7 +543,7 @@ if it doesn't raise one."
    (-> ".c" ".o" (~ "from-c" $<))
    (-> ".f" ".o" (~ "from-f" $<))
    (-> ".s" ".o" (~ "from-s" $<))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "The first of two suffix rules for the same suffixes is used."
@@ -552,7 +554,7 @@ if it doesn't raise one."
    (initialize quiet)
    (-> ".c" ".o" (~ "first" $<))
    (-> ".c" ".o" (~ "second" $<))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "A suffix rule of the script is tried before the built-in rules."
@@ -565,7 +567,7 @@ if it doesn't raise one."
    (touch "foo.f" old)
    (initialize '("test" "--verbosity=0" "--builtins"))
    (-> ".f" ".o" (~ "from-f" $<))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "A suffix rule of the script replaces the built-in rule for the same suffixes."
@@ -575,7 +577,7 @@ if it doesn't raise one."
    (touch "foo.c" old)
    (initialize '("test" "--verbosity=0" "--builtins"))
    (-> ".c" ".o" (~ "mine" $<))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (define (parser-rules)
@@ -594,7 +596,7 @@ C file, which is the route that has priority."
    (touch "parser.y" old)
    (initialize quiet)
    (parser-rules)
-   (let ((result (execute #:targets '("prog"))))
+   (let ((result (execute #:exit? #f #:targets '("prog"))))
      (list result (commands)))))
 
 (test-equal "... even if another target has had a lesser source built."
@@ -605,7 +607,7 @@ C file, which is the route that has priority."
    (initialize quiet)
    (parser-rules)
    (: "all" '("tags" "prog"))
-   (let ((result (execute #:targets '("all"))))
+   (let ((result (execute #:exit? #f #:targets '("all"))))
      (list result (commands)))))
 
 (test-equal "... or if that target was an earlier top-level target."
@@ -615,7 +617,7 @@ C file, which is the route that has priority."
    (touch "parser.y" old)
    (initialize quiet)
    (parser-rules)
-   (let ((result (execute #:targets '("tags" "prog"))))
+   (let ((result (execute #:exit? #f #:targets '("tags" "prog"))))
      (list result (commands)))))
 
 (test-equal "When the source with priority can't be built, the next one is used."
@@ -629,7 +631,7 @@ C file, which is the route that has priority."
    (touch "parser.y" old)
    (initialize quiet)
    (parser-rules)
-   (let ((result (execute #:targets '("parser.o"))))
+   (let ((result (execute #:exit? #f #:targets '("parser.o"))))
      (list result (commands)))))
 
 (test-equal "When the recipes of the selected suffix rule fail, no other is tried."
@@ -643,7 +645,7 @@ C file, which is the route that has priority."
    (-> ".c" ".o" (~ "from-c" $<))
    (-> ".f" ".o" (~ "from-f" $<))
    (: "listing" '("foo.f") #t)
-   (let ((result (execute #:targets '("listing" "foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("listing" "foo.o"))))
      (list result (commands)))))
 
 (test-equal "A newer source of a suffix rule that isn't used doesn't cause a rebuild."
@@ -656,7 +658,7 @@ C file, which is the route that has priority."
    (initialize quiet)
    (-> ".c" ".o" (~ "from-c" $<))
    (-> ".f" ".o" (~ "from-f" $<))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -672,7 +674,7 @@ C file, which is the route that has priority."
    (initialize quiet)
    (-> ".c" ".o" (~ "compile" $<))
    (: "foo.o" '("foo.h"))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "The added prerequisites may come before the suffix rule."
@@ -685,7 +687,7 @@ C file, which is the route that has priority."
    (initialize quiet)
    (: "foo.o" '("foo.h"))
    (-> ".c" ".o" (~ "compile" $<))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "A suffix target newer than its added prerequisites is up to date."
@@ -698,7 +700,7 @@ C file, which is the route that has priority."
    (initialize quiet)
    (-> ".c" ".o" (~ "compile" $<))
    (: "foo.o" '("foo.h"))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "Added prerequisites are built after the suffix source."
@@ -712,7 +714,7 @@ C file, which is the route that has priority."
    (-> ".y" ".c" (~ "generate" $@))
    (: "foo.o" '("foo.h"))
    (: "foo.h" '("foo.h.in") (~ "generate" $@))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "A missing added prerequisite fails a suffix target."
@@ -723,7 +725,7 @@ C file, which is the route that has priority."
    (initialize quiet)
    (-> ".c" ".o" (~ "compile" $<))
    (: "foo.o" '("foo.h"))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "With -k, the added prerequisites are built though the source failed."
@@ -740,7 +742,7 @@ C file, which is the route that has priority."
    (-> ".y" ".c" (~ "generate" $@))
    (: "foo.o" '("foo.h"))
    (: "foo.h" '() (~ "generate" $@))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "Automatic variables of a suffix rule with added prerequisites."
@@ -758,7 +760,7 @@ C file, which is the route that has priority."
    ;; Naming the source again doesn't make it appear twice.
    (: "foo.o" '("foo.h" "foo.c"))
    (: "foo.o" '("bar.h" "foo.h"))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "Rules with no recipes add prerequisites to a rule with recipes."
@@ -771,7 +773,7 @@ C file, which is the route that has priority."
    (: "prog" '("a.o"))
    (: "prog" '("main.o") (~ "link" $^ "first" $<))
    (: "prog" '("b.o" "a.o"))
-   (let ((result (execute #:targets '("prog"))))
+   (let ((result (execute #:exit? #f #:targets '("prog"))))
      (list result (commands)))))
 
 (test-equal "A rule with recipes is preferred to a suffix rule."
@@ -783,7 +785,7 @@ C file, which is the route that has priority."
    (initialize quiet)
    (-> ".c" ".o" (~ "compile" $<))
    (: "foo.o" '("foo.h") (~ "by-hand" $@))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "With no recipes anywhere, a target passes after its prerequisites."
@@ -796,7 +798,7 @@ C file, which is the route that has priority."
    (: "all" '("b"))
    (: "a" '() "build a")
    (: "b" '() "build b")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "With no recipes anywhere, a failed prerequisite fails the target."
@@ -805,7 +807,7 @@ C file, which is the route that has priority."
    (use-stub-system!)
    (initialize quiet)
    (: "all" '("missing"))
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A suffix rule applies to a target whose rules have no recipes."
@@ -817,7 +819,7 @@ C file, which is the route that has priority."
    (-> ".c" "" (~ "link" $<))
    (: "all" '("dep"))
    (: "dep" '() "build dep")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "The recipe #t keeps suffix rules away from a target."
@@ -829,7 +831,7 @@ C file, which is the route that has priority."
    (-> ".c" "" (~ "link" $<))
    (: "all" '("dep") #t)
    (: "dep" '() "build dep")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "Two rules with recipes: a warning, and the later recipes are used."
@@ -843,7 +845,7 @@ C file, which is the route that has priority."
                      (lambda ()
                        (: "out" '("a") (~ "first" $^))
                        (: "out" '("b") (~ "second" $^)))))
-          (result (execute #:targets '("out"))))
+          (result (execute #:exit? #f #:targets '("out"))))
      (list result
            (commands)
            (and (string-contains warning "Warning") #t)))))
@@ -878,7 +880,7 @@ then fails."
    (: "all" '("bad" "good") "build all")
    (: "bad" '() (failing-recipe "bad"))
    (: "good" '() "build good")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "With -k, the siblings of a failed prerequisite are built."
@@ -889,7 +891,7 @@ then fails."
    (: "all" '("bad" "good") "build all")
    (: "bad" '() (failing-recipe "bad"))
    (: "good" '() "build good")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "With -k, the build keeps going at every level of the graph."
@@ -904,7 +906,7 @@ then fails."
    (: "x" '() "build x")
    (: "y" '() "build y")
    (: "z" '() "build z")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "With -k, a missing prerequisite doesn't stop its siblings."
@@ -914,7 +916,7 @@ then fails."
    (initialize keep-going)
    (: "all" '("missing" "good") "build all")
    (: "good" '() "build good")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "With -k, a build with no failures is unaffected."
@@ -925,7 +927,7 @@ then fails."
    (: "all" '("a" "b") "build all")
    (: "a" '() "build a")
    (: "b" '() "build b")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "With -k, a suffix rule still stops at the first usable source."
@@ -938,7 +940,7 @@ then fails."
    (initialize keep-going)
    (-> ".c" ".o" (~ "from-c" $<))
    (-> ".f" ".o" (~ "from-f" $<))
-   (let ((result (execute #:targets '("foo.o"))))
+   (let ((result (execute #:exit? #f #:targets '("foo.o"))))
      (list result (commands)))))
 
 (test-equal "A failed ~k recipe lets the rest run, but the target fails."
@@ -952,7 +954,7 @@ then fails."
    (initialize quiet)
    (: "all" '("part") "build all")
    (: "part" '() "first" (~k "second") "third")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "A failed ~- recipe lets the rest run, and the target passes."
@@ -966,7 +968,7 @@ then fails."
    (initialize quiet)
    (: "all" '("part") "build all")
    (: "part" '() "first" (~- "second") "third")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "After a failed ~k recipe, an ordinary failure still stops the rule."
@@ -976,7 +978,7 @@ then fails."
    (install-alternate-system-driver stub-system-fail)
    (initialize quiet)
    (: "all" '() (~k "first") "second" "third")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-equal "With --ignore-errors, a failed ~k recipe is ignored."
@@ -986,7 +988,7 @@ then fails."
    (install-alternate-system-driver stub-system-fail)
    (initialize '("test" "--verbosity=0" "--ignore-errors"))
    (: "all" '() (~k "first") "second")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -1010,7 +1012,7 @@ the same time as it is."
    (: "all" '("a" "b"))
    (: "a" '() (rendezvous "a" "b"))
    (: "b" '() (rendezvous "b" "a"))
-   (execute)))
+   (execute #:exit? #f)))
 
 (test-assert "With one job, they are not."
   (in-temp-dir
@@ -1019,7 +1021,7 @@ the same time as it is."
    (: "all" '("a" "b"))
    (: "a" '() (rendezvous "a" "b"))
    (: "b" '() (rendezvous "b" "a"))
-   (not (execute))))
+   (not (execute #:exit? #f))))
 
 (test-assert "No more targets are built at once than there are jobs."
   ;; Three targets could run together, but only two may.
@@ -1036,7 +1038,7 @@ the same time as it is."
      (: "a" '() (crowded "a"))
      (: "b" '() (crowded "b"))
      (: "c" '() (crowded "c")))
-   (and (execute)
+   (and (execute #:exit? #f)
         (not (file-exists? "crowded")))))
 
 (test-equal "With many jobs, a target still waits for its prerequisites."
@@ -1048,7 +1050,7 @@ the same time as it is."
    (: "app" '("lib" "gen") "sleep 0.05; echo app >> log")
    (: "lib" '("gen") "sleep 0.1; echo lib >> log")
    (: "gen" '() "sleep 0.1; echo gen >> log")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (call-with-input-file "log" read-string)))))
 
 (test-equal "With many jobs, a failure lets running jobs finish and starts no more."
@@ -1059,7 +1061,7 @@ the same time as it is."
    (: "all" '("bad" "slow") "touch all.done")
    (: "bad" '() "false")
    (: "slow" '() "sleep 0.3; touch slow.done")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (file-exists? "slow.done") (file-exists? "all.done")))))
 
 (test-equal "With many jobs and -k, everything that can be built is built."
@@ -1073,7 +1075,7 @@ the same time as it is."
    (: "bad" '() "sleep 0.1; false")
    (: "x" '() "sleep 0.2; touch x.done")
    (: "y" '() "sleep 0.2; touch y.done")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result
            (file-exists? "x.done")
            (file-exists? "right.done")
@@ -1093,7 +1095,7 @@ the same time as it is."
      (: "a" '("a.in") "sleep 0.3" note)
      (: "b" '("b.in") "sleep 0.1" note)
      (: "c" '("c.in") "sleep 0.2" note)
-     (let ((result (execute)))
+     (let ((result (execute #:exit? #f)))
        (list result (sort seen string<?))))))
 
 (test-equal "The output of a command is written by the build itself."
@@ -1103,7 +1105,7 @@ the same time as it is."
    (initialize (jobs 2))
    (: "all" '() "echo hello; echo world")
    (let* ((result #f)
-          (output (output-of (set! result (execute)))))
+          (output (output-of (set! result (execute #:exit? #f)))))
      (list result output))))
 
 (test-equal "The error output of a command goes to the error port."
@@ -1116,7 +1118,7 @@ the same time as it is."
           (output #f)
           (errors (with-error-to-string
                     (lambda ()
-                      (set! output (output-of (set! result (execute))))))))
+                      (set! output (output-of (set! result (execute #:exit? #f))))))))
      (list result output errors))))
 
 (test-equal "The lines of commands that run together are never mixed up."
@@ -1134,7 +1136,7 @@ the same time as it is."
      (: "c" '() (chatter "charlie"))
      (: "d" '() (chatter "delta")))
    (let* ((result #f)
-          (output (output-of (set! result (execute))))
+          (output (output-of (set! result (execute #:exit? #f))))
           (lines (filter (lambda (line) (not (string-null? line)))
                          (string-split output #\newline))))
      (list result
@@ -1156,7 +1158,7 @@ the same time as it is."
    (: "slow" '() "sleep 0.3; touch slow.done")
    (: "boom" '() (lambda () (throw 'kaboom)))
    (let* ((thrown (catch 'kaboom
-                    (lambda () (execute) #f)
+                    (lambda () (execute #:exit? #f) #f)
                     (lambda (key . args) key)))
           ;; The command had finished by the time the error got out.
           (finished? (file-exists? "slow.done")))
@@ -1165,7 +1167,7 @@ the same time as it is."
      (: "all" '("p" "q"))
      (: "p" '() "sleep 0.2; touch p")
      (: "q" '() "sleep 0.2; touch q")
-     (let ((result (execute)))
+     (let ((result (execute #:exit? #f)))
        (list thrown finished? result
              (filter file-exists? '("p" "q" "boom")))))))
 
@@ -1177,7 +1179,7 @@ the same time as it is."
    (: "all" '("a" "b") "build all")
    (: "a" '() "build a")
    (: "b" '() "build b")
-   (let ((result (execute)))
+   (let ((result (execute #:exit? #f)))
      (list result (commands)))))
 
 (test-assert "An invalid number of jobs is ignored, with a warning."
@@ -1188,7 +1190,7 @@ the same time as it is."
                       (initialize '("test" "--verbosity=0" "--jobs=lots"))))))
      (: "all" '() "build all")
      (and (string-contains warning "Warning")
-          (execute)))))
+          (execute #:exit? #f)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Output
@@ -1205,7 +1207,7 @@ what it printed."
    (: "part" '()
       (~ "echo" ($ EAGER) ($ LAZY))
       (~@ "echo silent"))
-   (execute)))
+   (execute #:exit? #f)))
 
 (test-equal "Verbosity 0 prints nothing."
   ""

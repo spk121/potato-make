@@ -177,7 +177,8 @@ the bottom of the script:
 @code{initialize} parses arguments and prepares the build context.
 It reads the process command line and applies options, makevar
 assignments (@samp{KEY=VALUE}), and target names.  @code{execute}
-then builds the selected targets.
+then builds the selected targets, and exits with a status that says
+whether the build succeeded.
 
 Here is a complete, simple example.
 
@@ -226,18 +227,30 @@ targets.
 The return value is the list of targets named in the arguments.
 @end deffn
 
-@deffn Procedure execute [#:targets targets]
+@deffn Procedure execute [#:targets targets] [#:exit? exit?]
 Build targets.  @var{targets}, if provided, is a list of the names of
 the targets to build.  Otherwise, the targets named in the arguments
 to @code{initialize} are built.  If there were none, the first target
 rule in the script is built.
 
-The return value is @code{#t} if every target was built
-successfully, and @code{#f} otherwise.  To have the exit status of
-the script report whether the build succeeded, end the script with
+When the build is over, @code{execute} exits.  The exit status is 0
+if every target was built successfully, and 1 otherwise, so that
+whatever ran the script, be it a shell, another build tool, or a
+continuous integration service, learns whether the build succeeded.
+Nothing that comes after the call to @code{execute} in a script is
+evaluated.
+
+If @var{exit?} is provided and is @code{#f}, @code{execute} returns
+instead of exiting.  The return value is @code{#t} if every target was
+built successfully, and @code{#f} otherwise.  This is for scripts that
+have more to do after the build, and for calling @code{execute} from
+the REPL or from a test.
 
 @example
-(exit (execute))
+(unless (execute #:exit? #f)
+  (display "The build failed.  Tidying up.\n")
+  (delete-file "build.lock")
+  (exit 1))
 @end example
 @end deffn
 

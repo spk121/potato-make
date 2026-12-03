@@ -38,7 +38,7 @@
     (: "foo.exe" '("foo.c")
        "cc -o foo.exe foo.c")
     (: "foo.c" '() #t)
-    (execute)
+    (execute #:exit? #f)
     %cmd))
 
 (test-assert "target rule is a procedure"
@@ -49,7 +49,7 @@
          (lambda ()
            (set! tmpvar #t)))
       (: "foo.c" '() #t)
-      (execute)
+      (execute #:exit? #f)
       tmpvar)))
 
 (test-equal "target rule is a procedure returning a string"
@@ -61,7 +61,7 @@
          "cc -o foo.exe foo.c"))
     (: "foo.c" '() #t)
     (set! %cmd #f)
-    (execute)
+    (execute #:exit? #f)
     %cmd))
 
 (test-equal "target rule using string-compose on a string"
@@ -72,7 +72,7 @@
        (~ "cc -o foo.exe foo.c"))
     (: "foo.c" '() #t)
     (set! %cmd #f)
-    (execute)
+    (execute #:exit? #f)
     %cmd))
 
 (test-assert "default recipe echoes command at default verbosity"
@@ -84,7 +84,7 @@
       (: "foo.exe" '("foo.c")
          (~ "cc -o" $@ $<))
       (: "foo.c" '() #t)
-      (execute))
+      (execute #:exit? #f))
     (and (string=? %cmd "cc -o foo.exe foo.c")
          (string-contains (get-output-string out) "cc -o foo.exe foo.c"))))
 
@@ -97,7 +97,7 @@
       (: "foo.exe" '("foo.c")
          (~@ "cc -o" $@ $<))
       (: "foo.c" '() #t)
-      (execute))
+      (execute #:exit? #f))
     (and (string=? %cmd "cc -o foo.exe foo.c")
          (not (string-contains (get-output-string out)
                                "cc -o foo.exe foo.c")))))
@@ -110,7 +110,7 @@
        (~ "cc -o" $@ $<))
     (: "foo.c" '() #t)
     (set! %cmd #f)
-    (execute)
+    (execute #:exit? #f)
     %cmd))
 
 (test-equal "target rule check success"
@@ -120,7 +120,7 @@
     (: "foo.exe" '("foo.c")
        (~ "cc -o" $@ $<))
     (: "foo.c" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-assert "install failing alternate system driver"
   (false-if-exception (install-alternate-system-driver stub-system-fail)))
@@ -135,7 +135,7 @@
        (~ "cc -o" $@ $<))
     (: "foo.c" '() #t)
     (set! %cmd #f)
-    (list (execute) %cmd)))
+    (list (execute #:exit? #f) %cmd)))
 
 ;; Non-nominal: a recipe procedure that returns #f is treated as failure.
 (test-equal "target rule check failure of scheme procedure"
@@ -147,7 +147,7 @@
          (set! ran? #t)
          #f))
     (: "foo.c" '() #t)
-    (list (execute) ran?)))
+    (list (execute #:exit? #f) ran?)))
 
 ;; Non-nominal: first recipe fails, but per-recipe ignore (~-) should
 ;; allow the next recipe to run and the overall target to pass.
@@ -160,7 +160,7 @@
          (set! continued? #t)
          #t))
     (: "foo.c" '() #t)
-    (and (execute)
+    (and (execute #:exit? #f)
          continued?)))
 
 ;; Non-nominal: global --ignore-errors should have the same effect even
@@ -174,7 +174,7 @@
          (set! continued? #t)
          #t))
     (: "foo.c" '() #t)
-    (and (execute)
+    (and (execute #:exit? #f)
          continued?)))
 
 ;; Non-nominal: local continue-on-error (~k) should continue to the
@@ -189,7 +189,7 @@
          (set! continued? #t)
          #t))
     (: "foo.c" '() #t)
-    (and (not (execute))
+    (and (not (execute #:exit? #f))
          continued?)))
 
 ;; Non-nominal: global --continue-on-error should keep building later
@@ -204,7 +204,7 @@
     (: "good.exe" '("good.c")
        (~ "cc -o" $@ $<))
     (: "good.c" '() #t)
-    (and (not (execute))
+    (and (not (execute #:exit? #f))
          (string=? %cmd "cc -o good.exe good.c"))))
 
 ;; Non-nominal: --no-execution should skip ordinary recipes.
@@ -216,7 +216,7 @@
     (: "foo.exe" '("foo.c")
        (~ "cc -o" $@ $<))
     (: "foo.c" '() #t)
-    (and (execute)
+    (and (execute #:exit? #f)
          (not %cmd))))
 
 ;; Non-nominal: --no-execution still runs recipes marked always-execute (~+).
@@ -228,7 +228,7 @@
     (: "foo.exe" '("foo.c")
        (~+ "cc -o" $@ $<))
     (: "foo.c" '() #t)
-    (and (execute)
+    (and (execute #:exit? #f)
          (string=? %cmd "cc -o foo.exe foo.c"))))
 
 (test-exit "target-rules")
