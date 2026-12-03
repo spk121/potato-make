@@ -20,6 +20,13 @@ Version 1.0.2
     the order in which they were defined, as in POSIX make.  They used
     to be tried in reverse order.  The built-in suffix rules are tried
     after the rules of the script.
+  - The suffix rule used for a target no longer depends on what else
+    was built earlier in the run.  A source of lower priority that
+    some other target had required could be used in place of the one
+    with priority.
+  - A target built by a suffix rule is no longer rebuilt because the
+    source of a different suffix rule, one that isn't being used, is
+    newer than it is.
   - When two target rules for the same target both have recipes, a
     warning is printed.  The later rule's recipes are used, as before,
     but now the prerequisites of both rules count.

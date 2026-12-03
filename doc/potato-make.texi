@@ -883,9 +883,12 @@ For a @strong{target rule}, all of the children must pass, in order,
 before the recipes of the rule are run.
 @item
 For @strong{suffix rules}, the children that are the sources of the
-rules are tried in turn, until one passes.  Then the prerequisites
-that were added by target rules, if any, must all pass, in order.
-Then the recipes of the suffix rule whose source passed are run.
+rules are tried strictly in order of priority, until one passes.  That
+one is the selected source.  Then the prerequisites that were added by
+target rules, if any, must all pass, in order.  Then the recipes of
+the suffix rule of the selected source are run.  If they fail, no
+other suffix rule is tried.  The other sources play no part in
+deciding whether the node is up to date.
 @item
 A node with no rule at all passes if it is a file that exists.
 @end itemize

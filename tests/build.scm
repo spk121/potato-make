@@ -577,6 +577,87 @@ if it doesn't raise one."
    (let ((result (execute #:targets '("foo.o"))))
      (list result (commands)))))
 
+(define (parser-rules)
+  "A grammar that can become an object file directly, or by way of a
+C file, which is the route that has priority."
+  (-> ".c" ".o" (~ "compile" $<))
+  (-> ".y" ".o" (~ "yacc-and-compile" $<))
+  (-> ".y" ".c" (~ "yacc" $<))
+  (: "tags" '("parser.y") (~ "ctags" $^))
+  (: "prog" '("parser.o") (~ "link" $^)))
+
+(test-equal "The suffix rule with priority is used..."
+  '(#t ("yacc parser.y" "compile parser.c" "link parser.o"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "parser.y" old)
+   (initialize quiet)
+   (parser-rules)
+   (let ((result (execute #:targets '("prog"))))
+     (list result (commands)))))
+
+(test-equal "... even if another target has had a lesser source built."
+  '(#t ("ctags parser.y" "yacc parser.y" "compile parser.c" "link parser.o"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "parser.y" old)
+   (initialize quiet)
+   (parser-rules)
+   (: "all" '("tags" "prog"))
+   (let ((result (execute #:targets '("all"))))
+     (list result (commands)))))
+
+(test-equal "... or if that target was an earlier top-level target."
+  '(#t ("ctags parser.y" "yacc parser.y" "compile parser.c" "link parser.o"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "parser.y" old)
+   (initialize quiet)
+   (parser-rules)
+   (let ((result (execute #:targets '("tags" "prog"))))
+     (list result (commands)))))
+
+(test-equal "When the source with priority can't be built, the next one is used."
+  '(#t ("yacc parser.y" "yacc-and-compile parser.y"))
+  (in-temp-dir
+   (reset-commands!)
+   (install-alternate-system-driver
+    (lambda (cmd)
+      (stub-system-pass cmd)
+      (if (string=? cmd "yacc parser.y") 1 0)))
+   (touch "parser.y" old)
+   (initialize quiet)
+   (parser-rules)
+   (let ((result (execute #:targets '("parser.o"))))
+     (list result (commands)))))
+
+(test-equal "When the recipes of the selected suffix rule fail, no other is tried."
+  '(#f ("from-c foo.c"))
+  (in-temp-dir
+   (reset-commands!)
+   (install-alternate-system-driver stub-system-fail)
+   (touch "foo.c" old)
+   (touch "foo.f" old)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "from-c" $<))
+   (-> ".f" ".o" (~ "from-f" $<))
+   (: "listing" '("foo.f") #t)
+   (let ((result (execute #:targets '("listing" "foo.o"))))
+     (list result (commands)))))
+
+(test-equal "A newer source of a suffix rule that isn't used doesn't cause a rebuild."
+  '(#t ())
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (touch "foo.o" mid)
+   (touch "foo.f" new)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "from-c" $<))
+   (-> ".f" ".o" (~ "from-f" $<))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Target rules that have no recipes
 

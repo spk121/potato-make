@@ -399,11 +399,33 @@ prerequisites all of which must pass."
       (or (every passed? nodes)
           (any failed? nodes))))
 
+(define (first-unfailed-child node)
+  "Returns the first child of this node that has not failed, or #f if
+they all have."
+  (find (lambda (child)
+          (not (failed? child)))
+        (node-get-children node)))
+
+(define (selected-suffix-source node)
+  "Returns the child of this suffix node whose suffix rule is the one
+to use, or #f if there isn't one, or if it isn't known yet.
+
+The children of a suffix node are in order of priority, and the one to
+use is the first one that passes.  A child counts only once every
+child before it has failed.  A later child may well have passed
+already, because some other target required it, but that doesn't let
+it jump the queue."
+  (let ((child (first-unfailed-child node)))
+    (and child
+         (passed? child)
+         child)))
+
 (define (suffix-sources-complete? node)
   "True if there is nothing more to do for the sources of the suffix
-rules of this node: one has passed, or they have all failed."
-  (or (every-child-has-failed? node)
-      (any-child-has-passed? node)))
+rules of this node: one has been selected, or they have all failed."
+  (let ((child (first-unfailed-child node)))
+    (or (not child)
+        (passed? child))))
 
 (define (children-complete? node)
   "True if there is nothing more to do for the children of this node,
@@ -430,7 +452,7 @@ so that the node itself can be decided."
    ((eq? 'target (node-get-rule-type node))
     (every-child-has-passed? node))
    ((eq? 'suffix (node-get-rule-type node))
-    (and (any-child-has-passed? node)
+    (and (selected-suffix-source node)
          (every passed? (node-get-extras node))))
    (else
     #f)))
@@ -457,9 +479,15 @@ the extra prerequisites."
 - it has children
 - it has an mtime
 - all its children, and extra children, have mtimes
-- none of its children, or extra children, has a later mtime than its own"
-  (let ((children (append (node-get-children node)
-                          (node-get-extras node)))
+- none of its children, or extra children, has a later mtime than its own
+
+Of the children of a suffix node, only the selected source counts."
+  (let ((children (if (using-suffix-rules? node)
+                      (let ((source (selected-suffix-source node)))
+                        (if source
+                            (cons source (node-get-extras node))
+                            '()))
+                      (node-get-children node)))
         (parent-mtime (node-get-mtime node)))
     (if (or (null? children) (not (integer? parent-mtime)))
         ;; Targets without children are always rebuilt.
@@ -615,8 +643,8 @@ newer than it is."
         status))))
 
 (define (run-suffix-rules! node)
-  "Runs the one-or-more suffix rules associated with this node.  It
-runs them one-by-one, quitting on the first success."
+  "Runs the suffix rule of this node that belongs to its selected
+source."
   (unless (node? node)
     (scm-error 'wrong-type-arg "run-suffix-rules!" "Not a node: ~S" (list node) #f))
 
@@ -628,31 +656,26 @@ runs them one-by-one, quitting on the first success."
     (when (null? children)
       (scm-error 'misc-error "run-suffix-rule!" "Node ~S has no children"
                  (list (node-get-name node)) #f))
-    (unless (any-child-has-passed? node)
-      (scm-error 'misc-error "run-suffix-rule!" "Node ~S: not child has passed"
+    (unless (selected-suffix-source node)
+      (scm-error 'misc-error "run-suffix-rule!" "Node ~S: no child has passed"
                  (list (node-get-name node)) #f))
     (unless (= (length rules) (length children))
       (scm-error 'misc-error "run-suffix-rule!" "Node ~S: must have as many children as rules"
                  (list (node-get-name node)) #f))
 
-    (let ((i 0)
-          (len (length children)))
-      (while (< i len)
-        (let ((rule (list-ref rules i))
-              (child (list-ref children i)))
-          (when (passed? child)
-            (when (>= %verbosity 3)
-              (format #t "~A: attempting to make using ~a~A~a ~a ~a~A~a rule "
-                      (node-get-name node)
-                      (lquo) (suffix-rule-get-source rule) (rquo)
-                      (right-arrow)
-                      (lquo) (suffix-rule-get-target rule) (rquo)))
-            (suffix-rule-prep-automatic-variables node rule)
-            (run-recipes! node (suffix-rule-get-recipes rule)))
-
-          (when (passed? node)
-            (break))
-          (set! i (1+ i)))))
+    ;; There is one rule per child, in the same order.
+    (let* ((source (selected-suffix-source node))
+           (rule (list-ref rules (list-index (lambda (child)
+                                               (eq? child source))
+                                             children))))
+      (when (>= %verbosity 3)
+        (format #t "~A: attempting to make using ~a~A~a ~a ~a~A~a rule "
+                (node-get-name node)
+                (lquo) (suffix-rule-get-source rule) (rquo)
+                (right-arrow)
+                (lquo) (suffix-rule-get-target rule) (rquo)))
+      (suffix-rule-prep-automatic-variables node rule)
+      (run-recipes! node (suffix-rule-get-recipes rule)))
 
     (when (>= %verbosity 3)
       (if (passed? node)
@@ -867,10 +890,13 @@ file exists."
 ;; - A node without children: yes.
 ;; - A TARGET node needs all of its children (AND): yes, if every
 ;;   child is PASS or if any child is FAIL.
-;; - A SUFFIX node needs one of its children (OR): its children are
-;;   done if one is PASS or if all are FAIL.  If all are FAIL, yes.
-;;   If one is PASS, then the extra children are needed as well (AND),
-;;   as for a TARGET node.
+;; - A SUFFIX node needs one of its children (OR), and they are
+;;   tried strictly in order of priority.  The first child that is
+;;   PASS, when every child before it is FAIL, is the selected
+;;   source.  A later child that happens to be PASS already, because
+;;   another parent had it built, doesn't count until then.  If every
+;;   child is FAIL, yes.  If a source has been selected, then the
+;;   extra children are needed as well (AND), as for a TARGET node.
 ;; If not, go down to the next child that is UNDETERMINED, and start
 ;; over from there.  The children are visited in order.  For a SUFFIX
 ;; node, the extra children come after the children.
@@ -878,25 +904,22 @@ file exists."
 ;; B. Did the children pass?  ('children-passed?')
 ;; - A node without children: yes.
 ;; - A TARGET node: yes, if every child is PASS.
-;; - A SUFFIX node: yes, if one child is PASS and every extra child
-;;   is PASS.
+;; - A SUFFIX node: yes, if a source has been selected and every
+;;   extra child is PASS.
 ;; If not, the node is FAIL, and none of its recipes are run.
 ;;
 ;; C. Is the node up to date?  ('up-to-date?')
 ;; Yes, if it has children, its file exists, the files of all of its
 ;; children and extra children exist, and none of them is newer than
 ;; its own file.  If so, the node is PASS, and none of its recipes are
-;; run.  A node without children is never up to date.  Note that every
-;; child of a SUFFIX node counts here, even one that was never
-;; visited because an earlier child passed.
+;; run.  A node without children is never up to date.  Of the children
+;; of a SUFFIX node, only the selected source counts here.
 ;;
 ;; If the node is not up to date, its rules are run, and they decide
 ;; whether it is PASS or FAIL.
 ;; - A TARGET node runs the recipes of its rule.
 ;; - A SUFFIX node runs the recipes of the suffix rule that belongs
-;;   to its first child that is PASS.  Usually only one child is
-;;   PASS.  If more are, because another parent had them built, and
-;;   the recipes fail, the rule of the next child that is PASS is
+;;   to its selected source.  If they fail, no other suffix rule is
 ;;   tried.
 ;; - A DEFAULT node is PASS if its file exists, and FAIL otherwise.
 ;; After the recipes of a node have passed, the mtime of the node is
