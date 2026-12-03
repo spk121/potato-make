@@ -1,6 +1,8 @@
 (define-module (potato rules)
   #:use-module (ice-9 format)
   #:use-module (ice-9 optargs)
+  #:use-module (ice-9 rdelim)
+  #:use-module (ice-9 threads)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-9)
   #:use-module (potato exceptions)
@@ -37,6 +39,8 @@
 (define %ignore-errors? #f)
 (define %continue-on-error? #f)
 (define %no-execution? #f)
+;; The most jobs to run at once.  A job is the recipes of one target.
+(define %jobs 1)
 (define %verbosity 2)
 (define %ascii? #f)
 (define %top-level-targets '())
@@ -184,8 +188,8 @@ adds PREREQUISITES to the prerequisites of the target NAME."
 
   (when (>= %verbosity 3)
     (if (null? prerequisites)
-        (format #t "Target rule: ~a~A~a~%~!" (lquo) name (rquo))
-        (format #t "Target rule: ~a~A~a ~A ~A~%~!" (lquo) name (rquo) (left-arrow) prerequisites)))
+        (out "Target rule: ~a~A~a~%~!" (lquo) name (rquo))
+        (out "Target rule: ~a~A~a ~A ~A~%~!" (lquo) name (rquo) (left-arrow) prerequisites)))
 
   ;; A rule with no recipes only adds to the prerequisites of its
   ;; target.  The recipes come from another target rule for the same
@@ -269,7 +273,7 @@ the built-in rules, in the order they were defined."
       (begin
         ;; FIXME: Typecheck
         (when (>= %verbosity 3)
-          (format #t "Suffix rule: ~a~A~a ~A ~a~A~a~%~!"
+          (out "Suffix rule: ~a~A~a ~A ~a~A~a~%~!"
                   (lquo) source (rquo) (right-arrow) (lquo) target (rquo)))
 
         ;; If any recipes are raw strings, we need to make them into
@@ -321,6 +325,18 @@ the built-in rules, in the order they were defined."
   ;; that were added by target rules that have no recipes.  All of
   ;; them must pass.  Otherwise, this is empty.
   (extras    node-get-extras node-set-extras!)
+  ;; The rest is the scheduler's.
+  ;; The number of the build in which this node was last requested, or
+  ;; #f.  The three fields after it only mean something in that build.
+  (epoch     node-get-epoch node-set-epoch!)
+  ;; The nodes that requested this node, and that are to be told when
+  ;; it is PASS or FAIL.
+  (waiters   node-get-waiters node-set-waiters!)
+  ;; True while the recipes of this node are being run.
+  (running   node-running? node-set-running!)
+  ;; How far this node is below the top-level target, by way of the
+  ;; node that requested it first.  It indents the messages.
+  (depth     node-get-depth node-set-depth!)
   )
 
 (define (using-target-rule? node)
@@ -457,17 +473,19 @@ so that the node itself can be decided."
    (else
     #f)))
 
-(define (first-undetermined nodes)
-  (find undetermined? nodes))
-
-(define (get-next-child node)
-  "Return the next child node to visit: one that is not yet PASS or
-FAIL.  For a suffix node, the sources of the suffix rules come before
-the extra prerequisites."
-  (if (and (eq? 'suffix (node-get-rule-type node))
-           (suffix-sources-complete? node))
-      (first-undetermined (node-get-extras node))
-      (first-undetermined (node-get-children node))))
+(define (needed-children node)
+  "Returns the children of this node that have yet to be decided, and
+that are needed right now to make progress on it.  For a target node
+that is all of them.  For a suffix node, the sources are needed one at
+a time, in order of priority, and the extra prerequisites are needed
+once a source has been selected."
+  (cond
+   ((eq? 'suffix (node-get-rule-type node))
+    (if (suffix-sources-complete? node)
+        (filter undetermined? (node-get-extras node))
+        (list (first-unfailed-child node))))
+   (else
+    (filter undetermined? (node-get-children node)))))
 
 (define (has-children? node)
   (if (null? (node-get-children node))
@@ -620,192 +638,357 @@ newer than it is."
               (suffix-rule-set-priority! rule 2))
             %suffix-rules))
 
-(define (run-target-rule! node)
-  "Runs the (singular) target rule associated with this node."
-  (unless (node? node)
-    (scm-error 'wrong-type-arg "run-target-rule!" "Not a node: ~S" (list node) #f))
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; OUTPUT AND EVENTS
+;;
+;; Commands are run by helper threads, but only the controlling
+;; thread, the one that called 'build', ever writes to the screen or
+;; touches the graph.  Everything the helper threads have to say goes
+;; through two first-in first-out queues that are guarded by a mutex.
+;; - The output queue holds the text to be written.
+;; - The event queue holds the commands that have finished.
+;; The controlling thread writes its own messages through the output
+;; queue as well, so that all the output comes out in the order in
+;; which it was produced.
 
-  (let ((rules (node-get-rules node)))
-    (when (null? rules)
-      (scm-error 'misc-error "run-target-rule!" "Node ~S has no target rules"
-                 (list (node-get-name node)) #f))
-    (unless (= 1 (length rules))
-      (scm-error 'misc-error "run-target-rule!" "Node ~S has ~A target rules"
-                 (list (node-get-name node) (length rules)) #f))
-    (unless (or (leaf-node? node) (every-child-has-passed? node))
-      (scm-error 'misc-error "run-target-rule!" "Node ~S: not all children have passed"
-                 (list (node-get-name node)) #f))
+(define %queue-mutex (make-mutex))
+(define %queue-condition (make-condition-variable))
+;; Each entry is a pair of 'out or 'err and a string.  Newest first.
+(define %output-queue '())
+;; Each entry is a pair of a job and a boolean, which is true if the
+;; command of the job succeeded.  Newest first.
+(define %event-queue '())
 
-    (let ((rule (car rules)))
-      (target-rule-prep-automatic-variables node rule)
-      (run-recipes! node (target-rule-get-recipes rule))
-      (let ((status (node-get-status node)))
-        status))))
+(define (enqueue-output! kind text)
+  "Queue TEXT to be written to the current output port, if KIND is
+'out, or to the current error port, if it is 'err.  This may be called
+from any thread."
+  (with-mutex %queue-mutex
+    (set! %output-queue (cons (cons kind text) %output-queue))
+    (signal-condition-variable %queue-condition)))
 
-(define (run-suffix-rules! node)
-  "Runs the suffix rule of this node that belongs to its selected
-source."
-  (unless (node? node)
-    (scm-error 'wrong-type-arg "run-suffix-rules!" "Not a node: ~S" (list node) #f))
+(define (enqueue-event! job passed?)
+  "Queue the news that the command of JOB has finished.  This may be
+called from any thread."
+  (with-mutex %queue-mutex
+    (set! %event-queue (cons (cons job passed?) %event-queue))
+    (signal-condition-variable %queue-condition)))
 
-  (let ((rules (node-get-rules node))
-        (children (node-get-children node)))
-    (when (null? rules)
-      (scm-error 'misc-error "run-suffix-rules!" "Node ~S has no rules"
-                 (list (node-get-name node)) #f))
-    (when (null? children)
-      (scm-error 'misc-error "run-suffix-rule!" "Node ~S has no children"
-                 (list (node-get-name node)) #f))
-    (unless (selected-suffix-source node)
-      (scm-error 'misc-error "run-suffix-rule!" "Node ~S: no child has passed"
-                 (list (node-get-name node)) #f))
-    (unless (= (length rules) (length children))
-      (scm-error 'misc-error "run-suffix-rule!" "Node ~S: must have as many children as rules"
-                 (list (node-get-name node)) #f))
+(define (write-output entries)
+  "Write ENTRIES, a list of output queue entries, oldest first."
+  (unless (null? entries)
+    (for-each (lambda (entry)
+                (display (cdr entry)
+                         (if (eq? 'err (car entry))
+                             (current-error-port)
+                             (current-output-port))))
+              entries)
+    (force-output (current-output-port))
+    (force-output (current-error-port))))
 
-    ;; There is one rule per child, in the same order.
-    (let* ((source (selected-suffix-source node))
-           (rule (list-ref rules (list-index (lambda (child)
-                                               (eq? child source))
-                                             children))))
-      (when (>= %verbosity 3)
-        (format #t "~A: attempting to make using ~a~A~a ~a ~a~A~a rule "
-                (node-get-name node)
-                (lquo) (suffix-rule-get-source rule) (rquo)
-                (right-arrow)
-                (lquo) (suffix-rule-get-target rule) (rquo)))
-      (suffix-rule-prep-automatic-variables node rule)
-      (run-recipes! node (suffix-rule-get-recipes rule)))
+(define (flush-output!)
+  "Write everything in the output queue.  Only the controlling thread
+may call this."
+  (write-output
+   (with-mutex %queue-mutex
+     (let ((entries (reverse %output-queue)))
+       (set! %output-queue '())
+       entries))))
 
-    (when (>= %verbosity 3)
-      (if (passed? node)
-          (format #t "PASS: ~a~%~!" (node-get-name node))
-          (format #t "FAIL: ~a~%~!" (node-get-name node))))
-    (node-get-status node)))
+(define (wait-for-events!)
+  "Wait until some command has finished, writing the output of the
+commands as it arrives.  Returns the list of events, oldest first.
+Only the controlling thread may call this."
+  (let loop ()
+    (let* ((output+events
+            (with-mutex %queue-mutex
+              (when (and (null? %output-queue) (null? %event-queue))
+                (wait-condition-variable %queue-condition %queue-mutex))
+              (let ((output (reverse %output-queue))
+                    (events (reverse %event-queue)))
+                (set! %output-queue '())
+                (set! %event-queue '())
+                (cons output events))))
+           (events (cdr output+events)))
+      (write-output (car output+events))
+      (if (null? events)
+          (loop)
+          events))))
 
-(define (run-recipes! node recipes)
-  "Runs the recipes on this node, one by one.  Recipes are either
-strings, procedures that return strings, or generic procedures.  If a
-failure condition happens, mark the node as having failed.
+(define (out spec . args)
+  "Like (out SPEC ARGS ...), by way of the output queue.  Only
+the controlling thread may call this."
+  (enqueue-output! 'out (apply format #f spec args))
+  (flush-output!))
 
-A failed recipe normally ends the run.  The failure of a recipe tagged
-'ignore-error is forgotten.  The failure of a recipe tagged
-'continue-on-error is remembered: the remaining recipes are still run,
-but the node has failed."
-  (unless (node? node)
-    (scm-error 'wrong-type-arg "run-recipes!" "Not a node: ~S" (list node) #f))
-  ;;(unless (and (list? recipes) (not (null? recipes)))
-  ;;  (scm-error 'wrong-type-arg "run-recipes!" "Not a non-null list: ~S" (list recipes) #f))
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; COMMANDS
 
-  (let ((i 0)
-        (len (length recipes))
-        ;; True once a 'continue-on-error recipe has failed.
-        (deferred-failure? #f))
-    (while (< i len)
-      (let* ((opt/recipe (list-ref recipes i))
-             (opt (car opt/recipe))
-             (recipe (cdr opt/recipe)))
-        (when (and %no-execution?
-                   (not (eq? 'always-execute opt)))
-          ;; In no-execution mode, recipes are skipped unless they are
-          ;; explicitly marked always-execute.
-          ;; Print the commands that would have been run.  Arbitrary
-          ;; procedures can't be called to see if they'd return a
-          ;; command, since they may have side effects.
-          (when (or (and (= %verbosity 2) (not (eq? 'silent opt)))
-                    (= %verbosity 3))
-            (cond
-             ((string? recipe)
-              (format #t "~A~%~!" recipe))
-             ((compose-procedure? recipe)
-              (format #t "~A~%~!" (recipe)))))
-          (set-pass! node)
-          (set! i (1+ i))
-          (continue))
+(define %spawn
+  ;; Guile's 'spawn' procedure, which is new in Guile 3.0.9, or #f.
+  (let ((guile (resolve-interface '(guile))))
+    (and (module-defined? guile 'spawn)
+         (module-ref guile 'spawn))))
 
-        ;; Recipes are either
-        ;; - strings to pass to system
-        ;; - procedures that return a string which is passed
-        ;;   to system
-        ;; - procedures (that don't return a string) that are executed
-        ;;   that pass unless they return #f
-        ;; OPT is one of 'default, 'ignore-error, 'continue-on-error,
-        ;; 'silent, 'always-execute
+(define (asynchronous-commands?)
+  "True if commands are run in the background by helper threads.
+Otherwise each command is run to completion by the controlling thread,
+and so only one job runs at a time.  That is the case when an
+alternate system driver is installed, or when this Guile lacks threads
+or the 'spawn' procedure."
+  (and (eq? %system-proc system)
+       %spawn
+       (provided? 'threads)))
 
-        (cond
-         ((eq? recipe #t)
-          (set-pass! node))
+(define (copy-lines-to-output-queue port kind)
+  "Read PORT to its end, queueing what is read, a line at a time."
+  (let loop ()
+    (let ((line (read-delimited "\n" port 'concat)))
+      (unless (eof-object? line)
+        (enqueue-output! kind line)
+        (loop))))
+  (close-port port))
 
-         ((eq? recipe #f)
-          (set-fail! node))
+(define (spawn-command! job command)
+  "Start the shell command COMMAND in the background, on behalf of
+JOB.  Its output goes to the output queue.  When it has finished, that
+is announced in the event queue."
+  (let* ((out-pipe (pipe))
+         (err-pipe (pipe))
+         (input (if (file-port? (current-input-port))
+                    (current-input-port)
+                    (open-input-file "/dev/null")))
+         (pid (catch #t
+                (lambda ()
+                  (%spawn "/bin/sh" (list "sh" "-c" command)
+                          #:input input
+                          #:output (cdr out-pipe)
+                          #:error (cdr err-pipe)))
+                (lambda (key . args)
+                  (enqueue-output! 'err
+                                   (format #f "Cannot run command: ~s ~s~%"
+                                           key args))
+                  #f))))
+    (close-port (cdr out-pipe))
+    (close-port (cdr err-pipe))
+    (unless (eq? input (current-input-port))
+      (close-port input))
+    (call-with-new-thread
+     (lambda ()
+       (let ((passed?
+              (catch #t
+                (lambda ()
+                  (let ((err-thread
+                         (call-with-new-thread
+                          (lambda ()
+                            (copy-lines-to-output-queue (car err-pipe) 'err)))))
+                    (copy-lines-to-output-queue (car out-pipe) 'out)
+                    (join-thread err-thread)
+                    (and pid
+                         (zero? (cdr (waitpid pid))))))
+                (lambda (key . args)
+                  (enqueue-output! 'err
+                                   (format #f "Lost track of command: ~s ~s~%"
+                                           key args))
+                  #f))))
+         ;; This comes after all of the output of the command.
+         (enqueue-event! job passed?))))))
 
-         ((string? recipe)
-          (when (= %verbosity 1)
-            (format #t "~a~%~!" (node-get-name node)))
-          (when (or (and (= %verbosity 2) (not (eq? 'silent opt)))
-                    (= %verbosity 3))
-            (format #t "~A~%~!" recipe))
-          (let ((retval (%system-proc recipe)))
-            (if (zero? retval)
-                (set-pass! node)
-                (set-fail! node))))
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; JOBS
+;;
+;; A job is the running of the recipes of one node.  The recipes are
+;; run in order.  When a recipe is a shell command that is run in the
+;; background, the job is set aside until the command has finished.
 
-         ((procedure? recipe)
-          (let ((retval (recipe)))
-            (cond
-             ;; If a procedure returns a string, that string gets
-             ;; processed by system.
-             ((string? retval)
-              (when (= %verbosity 1)
-                (format #t "~a~%~!" (node-get-name node)))
-              (when (or (and (= %verbosity 2) (not (eq? 'silent opt)))
-                        (= %verbosity 3))
-                (format #t "~A~%~!" retval))
-              (let ((retval2 (%system-proc retval)))
-                (if (zero? retval2)
-                    (set-pass! node)
-                    (set-fail! node))))
+(define-record-type <job>
+  (make-job node recipes variables)
+  job?
+  (node       job-get-node)
+  ;; The recipes that have yet to be run.
+  (recipes    job-get-recipes job-set-recipes!)
+  ;; The values of the automatic variables for this job.
+  (variables  job-get-variables)
+  ;; The tag of the recipe whose command is running in the background.
+  (opt        job-get-opt job-set-opt!)
+  ;; True once a recipe has failed, which ends the job.
+  (failed     job-failed? job-set-failed!)
+  ;; True once a 'continue-on-error recipe has failed, which doesn't.
+  (deferred-failure job-deferred-failure? job-set-deferred-failure!))
 
-             ;; A scheme procedure recipe that returns false.
-             ((eqv? retval #f)
-              (set-fail! node))
+;; The number of jobs that have been started and that haven't
+;; finished.
+(define %running-jobs 0)
 
-             ;; A scheme procedure recipe that returns an integer,
-             ;; which is treated like an exit status.
-             ((and (integer? retval) (not (zero? retval)))
-              (set-fail! node))
+(define (slot-available?)
+  "True if another job may be started."
+  (< %running-jobs %jobs))
 
-             (else
-              ;; Otherwise, this was a procedure that didn't return
-              ;; #f, a non-zero integer, or a string, so it gets a pass.
-              (set-pass! node)))))
+(define (save-automatic-variables)
+  (list target-name target-basename prerequisites
+        primary-prerequisite newer-prerequisites))
 
-         (else
-          ;; Can't be converted to a viable string or procedure
-          (scm-error 'misc-error "run-recipes!" "bad recipe: ~S" (list recipe) #f)))
+(define (restore-automatic-variables! variables)
+  "The automatic variables are global, and the recipes of several jobs
+are interleaved, so they are set afresh before each recipe is run."
+  (set! target-name (list-ref variables 0))
+  (set! target-basename (list-ref variables 1))
+  (set! prerequisites (list-ref variables 2))
+  (set! primary-prerequisite (list-ref variables 3))
+  (set! newer-prerequisites (list-ref variables 4)))
 
-        (when (failed? node)
+(define (start-job! node on-finish)
+  "Start running the recipes of NODE, which is a target node or a
+suffix node.  ON-FINISH is called with the node once it is PASS or
+FAIL.  That may happen before this procedure returns."
+  (let ((recipes
+         (cond
+          ((using-target-rule? node)
+           (let ((rule (car (node-get-rules node))))
+             (target-rule-prep-automatic-variables node rule)
+             (target-rule-get-recipes rule)))
+          (else
+           ;; There is one suffix rule per child, in the same order.
+           (let* ((source (selected-suffix-source node))
+                  (rule (list-ref (node-get-rules node)
+                                  (list-index (lambda (child)
+                                                (eq? child source))
+                                              (node-get-children node)))))
+             (when (>= %verbosity 3)
+               (out "~A~a~A~a: attempting to make using ~a~A~a ~a ~a~A~a rule~%"
+                    (depth-string (node-get-depth node))
+                    (lquo) (node-get-name node) (rquo)
+                    (lquo) (suffix-rule-get-source rule) (rquo)
+                    (right-arrow)
+                    (lquo) (suffix-rule-get-target rule) (rquo)))
+             (suffix-rule-prep-automatic-variables node rule)
+             (suffix-rule-get-recipes rule))))))
+    (set! %running-jobs (1+ %running-jobs))
+    (node-set-running! node #t)
+    (continue-job! (make-job node recipes (save-automatic-variables))
+                   on-finish)))
+
+(define (print-command node opt command)
+  (when (= %verbosity 1)
+    (out "~a~%" (node-get-name node)))
+  (when (or (and (= %verbosity 2) (not (eq? 'silent opt)))
+            (= %verbosity 3))
+    (out "~A~%" command)))
+
+(define (continue-job! job on-finish)
+  "Run the remaining recipes of JOB, one by one, until they have all
+been run, or one fails, or one is a command that is run in the
+background.  In that last case, 'command-finished!' takes it from
+there."
+  (let ((node (job-get-node job)))
+    (let loop ()
+      (cond
+       ((or (job-failed? job) (null? (job-get-recipes job)))
+        (finish-job! job on-finish))
+       (else
+        (let* ((opt/recipe (car (job-get-recipes job)))
+               (opt (car opt/recipe))
+               (recipe (cdr opt/recipe)))
+          (job-set-recipes! job (cdr (job-get-recipes job)))
+          (job-set-opt! job opt)
+          (restore-automatic-variables! (job-get-variables job))
           (cond
-           ((or %ignore-errors?
-                (eq? 'ignore-error opt))
-            ;; Ignore this recipe failure and keep going.
-            (set-pass! node))
-           ((eq? 'continue-on-error opt)
-            ;; Keep going, but don't forget this recipe failure.
-            (set! deferred-failure? #t)
-            (set-pass! node))))
+           ((and %no-execution?
+                 (not (eq? 'always-execute opt)))
+            ;; In no-execution mode, recipes are skipped unless they
+            ;; are explicitly marked always-execute.
+            ;; Print the commands that would have been run.  Arbitrary
+            ;; procedures can't be called to see if they'd return a
+            ;; command, since they may have side effects.
+            (when (or (and (= %verbosity 2) (not (eq? 'silent opt)))
+                      (= %verbosity 3))
+              (cond
+               ((string? recipe)
+                (out "~A~%" recipe))
+               ((compose-procedure? recipe)
+                (out "~A~%" (recipe)))))
+            (loop))
+           (else
+            ;; Recipes are either
+            ;; - booleans
+            ;; - strings to pass to the shell
+            ;; - procedures that return a string which is passed to
+            ;;   the shell
+            ;; - procedures (that don't return a string) that pass
+            ;;   unless they return #f or a non-zero integer, which is
+            ;;   treated like an exit status
+            ;; OPT is one of 'default, 'ignore-error,
+            ;; 'continue-on-error, 'silent, 'always-execute
+            (let ((command-or-result
+                   (cond
+                    ((boolean? recipe)
+                     recipe)
+                    ((string? recipe)
+                     recipe)
+                    ((procedure? recipe)
+                     (let ((retval (recipe)))
+                       (cond
+                        ((string? retval) retval)
+                        ((eqv? retval #f) #f)
+                        ((and (integer? retval) (not (zero? retval))) #f)
+                        (else #t))))
+                    (else
+                     ;; Can't be converted to a viable string or
+                     ;; procedure
+                     (scm-error 'misc-error "run-recipes!" "bad recipe: ~S"
+                                (list recipe) #f)))))
+              (cond
+               ((boolean? command-or-result)
+                (record-recipe-result! job command-or-result)
+                (loop))
+               (else
+                (print-command node opt command-or-result)
+                (cond
+                 ((asynchronous-commands?)
+                  ;; To be continued, in 'command-finished!'.
+                  (spawn-command! job command-or-result))
+                 (else
+                  (record-recipe-result!
+                   job (zero? (%system-proc command-or-result)))
+                  (loop))))))))))))))
 
-        (when (failed? node) (break))
-        (set! i (1+ i))))
+(define (record-recipe-result! job passed?)
+  "Note whether the recipe that JOB has just run has PASSED?."
+  (unless passed?
+    (let ((opt (job-get-opt job)))
+      (cond
+       ((or %ignore-errors?
+            (eq? 'ignore-error opt))
+        ;; Ignore this recipe failure and keep going.
+        #t)
+       ((eq? 'continue-on-error opt)
+        ;; Keep going, but don't forget this recipe failure.
+        (job-set-deferred-failure! job #t))
+       (else
+        (job-set-failed! job #t))))))
 
-    (when deferred-failure?
-      (set-fail! node))
+(define (command-finished! job passed? on-finish)
+  "Carry on with JOB now that the command it was waiting for has
+finished."
+  (record-recipe-result! job passed?)
+  (continue-job! job on-finish))
 
-    (when (passed? node)
-      (let ((name (node-get-name node)))
-        (when (and (file-exists? name)
-                   (regular-file? name))
-          (node-set-mtime! node (compute-mtime name)))))))
+(define (finish-job! job on-finish)
+  "The recipes of JOB are over.  Decide whether its node is PASS or
+FAIL."
+  (let ((node (job-get-node job)))
+    (if (or (job-failed? job) (job-deferred-failure? job))
+        (set-fail! node)
+        (begin
+          (set-pass! node)
+          ;; The recipes probably wrote the file.
+          (let ((name (node-get-name node)))
+            (when (and (file-exists? name)
+                       (regular-file? name))
+              (node-set-mtime! node (compute-mtime name))))))
+    (node-set-running! node #f)
+    (set! %running-jobs (1- %running-jobs))
+    (on-finish node)))
 
 (define (run-default-rule! node)
   "The default rule if not other rule exists. It just passes if the
@@ -874,17 +1057,17 @@ file exists."
 ;;
 ;; PHASE 2: WALKING THE GRAPH
 ;;
-;; The walk is depth-first and iterative.  It starts at the root, and
-;; keeps a stack of the nodes between the root and the current node,
-;; because a node may have several parents.
+;; The walk is driven by requests.  A node that is needed is
+;; requested by the node that needs it ('request!'), and when it
+;; becomes PASS or FAIL, the nodes that requested it are woken up to
+;; be looked at again ('finish!', 'pump!').  It starts with a request
+;; for the root, and the status of the root is the result of the
+;; build.  Since nodes are shared, a node that has been requested on
+;; behalf of one parent is not set in motion again on behalf of
+;; another, which just joins the nodes that are waiting for it.
 ;;
-;; If the current node is PASS or FAIL, go back up to the node on top
-;; of the stack.  If the stack is empty, this is the root, and its
-;; status is the result of the build.  Since nodes are shared, a node
-;; that was decided on behalf of one parent is never visited again on
-;; behalf of another.
-;;
-;; If the current node is UNDETERMINED, ask three questions in turn.
+;; Whenever an UNDETERMINED node is looked at ('advance!'), three
+;; questions are asked in turn.
 ;;
 ;; A. Are we done with the children?  ('children-complete?')
 ;; - A node without children: yes.
@@ -897,9 +1080,10 @@ file exists."
 ;;   another parent had it built, doesn't count until then.  If every
 ;;   child is FAIL, yes.  If a source has been selected, then the
 ;;   extra children are needed as well (AND), as for a TARGET node.
-;; If not, go down to the next child that is UNDETERMINED, and start
-;; over from there.  The children are visited in order.  For a SUFFIX
-;; node, the extra children come after the children.
+;; If not, request the children that are needed now, in order: all of
+;; the children of a TARGET node that are UNDETERMINED, but only the
+;; next source of a SUFFIX node, or, once a source is selected, all of
+;; its extra children.  Then wait to be woken up.
 ;;
 ;; B. Did the children pass?  ('children-passed?')
 ;; - A node without children: yes.
@@ -915,8 +1099,9 @@ file exists."
 ;; run.  A node without children is never up to date.  Of the children
 ;; of a SUFFIX node, only the selected source counts here.
 ;;
-;; If the node is not up to date, its rules are run, and they decide
-;; whether it is PASS or FAIL.
+;; If the node is not up to date, its rules are run ('decide!'), and
+;; they decide whether it is PASS or FAIL.  For a TARGET or a SUFFIX
+;; node, that is a job.
 ;; - A TARGET node runs the recipes of its rule.
 ;; - A SUFFIX node runs the recipes of the suffix rule that belongs
 ;;   to its selected source.  If they fail, no other suffix rule is
@@ -929,9 +1114,41 @@ file exists."
 ;; time, and a file that no rule can make is PASS just when it
 ;; exists.
 ;;
+;; JOBS AND JOB SLOTS
+;;
+;; A job is the running of the recipes of one node.  At most N jobs
+;; run at once, where N is given by --jobs, and is 1 by default.
+;;
+;; A request for a child is advanced there and then, recursively, all
+;; the way down to the nodes that have a job to run or that can be
+;; decided on the spot.  But when all N job slots are taken, nothing
+;; new is requested and no job is started.  The node that wanted to is
+;; set aside, to be looked at again when a job has finished.
+;;
+;; So with one job slot, this is a depth-first walk: the prerequisites
+;; of a target are built one after the other, in the order they are
+;; listed, each one completely before the next is looked at.  With
+;; more slots, the prerequisites of a target are built together, and
+;; they may finish in any order.  Either way, the recipes of a node
+;; are not run until its children are done.
+;;
+;; Only the controlling thread, the one that called 'build', looks at
+;; the graph, runs recipes that are procedures, and writes to the
+;; screen.  A recipe that is a shell command is started in the
+;; background, and a helper thread waits for it.  The helper thread
+;; passes on the output of the command, and the news that it has
+;; finished, through queues that are guarded by a mutex.  The
+;; controlling thread sleeps on those queues whenever jobs are
+;; running and there is nothing else to do.  (If a stand-in for the
+;; 'system' procedure is installed, or if Guile can't do this, the
+;; controlling thread runs each command itself, and waits for it, so
+;; only one job runs at a time.)
+;;
 ;; RUNNING RECIPES
 ;;
-;; The recipes of a rule are run in order ('run-recipes!').
+;; The recipes of a job are run in order ('continue-job!').  A job
+;; whose recipe is a command in the background is set aside until
+;; that command has finished ('command-finished!').
 ;; - When a recipe fails, the node is FAIL and the rest of the
 ;;   recipes are not run.
 ;; - When a recipe made by ~- fails, or any recipe fails while errors
@@ -946,8 +1163,11 @@ file exists."
 ;;
 ;; What happens after a node is FAIL depends on the mode.
 ;; - Normally, a TARGET node is done with its children as soon as one
-;;   of them is FAIL, so the failure goes straight up to the root, and
-;;   'execute' doesn't start on the next top-level target.
+;;   of them is FAIL, so the failure goes straight up to the root.
+;;   Once the root is decided, nothing more is requested or started.
+;;   The jobs that are already running are left to finish, recipes
+;;   and all, and then 'execute' doesn't start on the next top-level
+;;   target.
 ;; - With --continue-on-error, question A changes: a TARGET node, and
 ;;   the extra children of a SUFFIX node, are not done until every
 ;;   child is PASS or FAIL.  Every node that can be built is built,
@@ -960,13 +1180,15 @@ file exists."
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; LET'S GO!
 
-(define (initialize-rules targets builtins? ignore-errors? continue-on-error? no-execution? verbosity ascii?)
+(define* (initialize-rules targets builtins? ignore-errors? continue-on-error? no-execution? verbosity ascii?
+                           #:optional (jobs 1))
   (set! %target-rules '())
   (set! %suffix-rules '())
   (set! %top-level-targets targets)
   (set! %ignore-errors? ignore-errors?)
   (set! %continue-on-error? continue-on-error?)
   (set! %no-execution? no-execution?)
+  (set! %jobs jobs)
   (set! %verbosity verbosity)
   (set! %ascii? ascii?)
   (when builtins?
@@ -1138,11 +1360,144 @@ list of names of the targets that led to this one, innermost first."
           ;; as its prerequisites have.
           (set-target-rule! (list (cons 'default #t))))))
 
-      ;;(format #t "matching suffix rules ~S~%~!" (node-get-rules node))
-      ;;(format #t "matching children rules ~S~%~!" (node-get-children node))
+      ;;(out "matching suffix rules ~S~%~!" (node-get-rules node))
+      ;;(out "matching children rules ~S~%~!" (node-get-children node))
 
       ;; And node is ready to go
       node)))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; THE SCHEDULER
+
+;; The number of the current build.
+(define %epoch 0)
+;; Nodes to look at again because a node they requested has been
+;; decided.  Newest first.
+(define %wake '())
+;; Nodes to look at again once a job has finished, because they had
+;; something to start when every job slot was taken.  Newest first.
+(define %starved '())
+
+(define (starve! node)
+  (unless (memq node %starved)
+    (set! %starved (cons node %starved))))
+
+(define (indent node)
+  (depth-string (or (node-get-depth node) 0)))
+
+(define (say node spec . args)
+  "Print a message about NODE, if the output is verbose.  SPEC has a
+~A for the quoted name of the node."
+  (when (>= %verbosity 3)
+    (apply out (string-append "~A" spec "~%~!")
+           (indent node)
+           (string-append (lquo) (node-get-name node) (rquo))
+           args)))
+
+(define (request! node parent)
+  "PARENT, a node, or #f for a top-level target, needs NODE to be
+decided.  Returns true if NODE has been set in motion: that is, unless
+NODE had been requested before, or every job slot is taken."
+  (cond
+   ((eqv? %epoch (node-get-epoch node))
+    ;; Somebody else asked first.  Just get in line.
+    (when (and parent (not (memq parent (node-get-waiters node))))
+      (node-set-waiters! node (cons parent (node-get-waiters node))))
+    #f)
+   ((not (slot-available?))
+    #f)
+   (else
+    (node-set-epoch! node %epoch)
+    (node-set-waiters! node (if parent (list parent) '()))
+    (node-set-running! node #f)
+    (node-set-depth! node (if parent (1+ (node-get-depth parent)) 0))
+    (advance! node)
+    #t)))
+
+(define (advance! node)
+  "Make what progress can be made on NODE.  Request the children that
+it needs, and once its children are done, decide it."
+  (let loop ()
+    (cond
+     ((not (undetermined? node))
+      #t)
+     ((node-running? node)
+      #t)
+     ((children-complete? node)
+      (decide! node))
+     (else
+      ;; Request the needed children, in order.  A child that is
+      ;; requested for the first time is advanced there and then, all
+      ;; the way down, which may well decide it, and so the needs of
+      ;; this node are worked out afresh after each one.  With a
+      ;; single job slot, this amounts to a depth-first walk.
+      (let try ((children (needed-children node)))
+        (cond
+         ((null? children)
+          ;; Everything needed is under way.  Wait to be woken up.
+          #t)
+         ((request! (car children) node)
+          (loop))
+         ((not (eqv? %epoch (node-get-epoch (car children))))
+          ;; That child has to wait for a job slot, and so do we.
+          (say node "Target file ~A is waiting for a job slot.")
+          (starve! node))
+         (else
+          (try (cdr children)))))))))
+
+(define (decide! node)
+  "The children of NODE are done.  Decide whether it is PASS or FAIL,
+running its recipes if need be."
+  (when (has-children? node)
+    (say node "Finished prerequisites of target file ~A."))
+  (cond
+   ((not (children-passed? node))
+    (say node "The prerequisites of target file ~A have failed.")
+    (set-fail! node)
+    (finish! node))
+   ((up-to-date? node)
+    (say node "Target file ~A is up to date.")
+    (set-pass! node)
+    (finish! node))
+   ((using-default-rule? node)
+    (say node "Target file ~A is using the default rule.")
+    (run-default-rule! node)
+    (finish! node))
+   ((not (slot-available?))
+    (say node "Target file ~A is waiting for a job slot.")
+    (starve! node))
+   (else
+    (say node "Target file ~A is not up to date.")
+    (if (using-target-rule? node)
+        (say node "Target file ~A has a target rule.")
+        (say node "Target file ~A has a suffix rule."))
+    (start-job! node finish!))))
+
+(define (finish! node)
+  "NODE is PASS or FAIL.  Tell the nodes that are waiting for it."
+  (when (>= %verbosity 2)
+    (out "~A~a~A~a: ~A~A~A~%~!"
+         (indent node) (lquo) (node-get-name node) (rquo)
+         (if (passed? node) (green) (red))
+         (if (passed? node) "PASS" "FAIL")
+         (default)))
+  (set! %wake (append (node-get-waiters node) %wake))
+  (node-set-waiters! node '()))
+
+(define (pump!)
+  "Look again at the nodes that have reason to be looked at: first
+those that were waiting for a node that has since been decided, and
+then those that were waiting for a job slot, each in the order in
+which they started to wait."
+  (let loop ()
+    (let ((nodes (append (reverse %wake) (reverse %starved))))
+      (set! %wake '())
+      (set! %starved '())
+      (for-each advance! nodes)
+      ;; Advancing a node only ever uses up job slots, so the starved
+      ;; ones can wait for the next job to finish.
+      (unless (null? %wake)
+        (loop)))))
 
 (define* (build root #:optional (nodes (make-hash-table)))
   "Constructs the graph of <node> for the target ROOT, and executes
@@ -1152,142 +1507,34 @@ NODES is a hash table from target names to nodes.  When several
 targets are built one after the other, passing the same table to each
 call lets them share the nodes they have in common, so that nothing is
 built twice."
-  (let* ((tree (create-node root nodes))
-         (node tree)
-         ;; The nodes between the root and the current node, innermost
-         ;; first.  Since a node may have many parents, this is how we
-         ;; find our way back up.
-         (stack '()))
-    (let ((indent (lambda () (depth-string (length stack)))))
-      (when (>= %verbosity 3)
-        (format #t "~ABegin building target ~a~A~a.~%~!"
-                (indent) (lquo) (node-get-name node) (rquo)))
-      (while #t
-        (when (>= %verbosity 3)
-          (format #t "~AConsidering target ~a~A~a.~%~!"
-                  (indent) (lquo) (node-get-name node) (rquo)))
-        (if (undetermined? node)
-            (begin
-              (when (>= %verbosity 3)
-                (format #t "~ATarget file ~a~A~a is undetermined.~%~!"
-                        (indent) (lquo) (node-get-name node) (rquo))
-                (unless (node-get-mtime node)
-                  (format #t "~AFile ~a~A~a does not exist.~%~!"
-                          (indent) (lquo) (node-get-name node) (rquo))))
-              (if (children-complete? node)
-                  (begin
-                    (when (and (>= %verbosity 3) (has-children? node))
-                      (format #t "~AFinished prerequisites of target file ~a~A~a.~%~!"
-                              (indent) (lquo) (node-get-name node) (rquo)))
-                    (if (children-passed? node)
-                        (begin
-                          (when (and (>= %verbosity 3) (has-children? node))
-                            (format #t "~AThe prerequisites of target file ~a~A~a have passed.~%~!"
-                                    (indent) (lquo) (node-get-name node) (rquo)))
-                          (if (up-to-date? node)
-                            (begin
-                              (when (node-get-mtime node)
-                                (when (>= %verbosity 3)
-                                  (format #t "~ATarget file ~a~A~a is up to date.~%~!"
-                                          (indent)
-                                          (lquo) (node-get-name node) (rquo))))
-                              (set-pass! node))
-                            ;; else, not up to date
-                            (begin
-                              (when (>= %verbosity 3)
-                                (format #t "~ATarget file ~a~A~a is not up to date.~%~!"
-                                        (indent)
-                                        (lquo) (node-get-name node) (rquo)))
-                              (cond
-                               ((using-target-rule? node)
-                                (when (>= %verbosity 3)
-                                  (format #t "~ATarget file ~a~A~a has a target rule.~%~!"
-                                          (indent)
-                                          (lquo) (node-get-name node) (rquo)))
-                                (run-target-rule! node))
-                               ((using-suffix-rules? node)
-                                (when (>= %verbosity 3)
-                                  (format #t "~ATarget file ~a~A~a has a suffix rule.~%~!"
-                                          (indent)
-                                          (lquo) (node-get-name node) (rquo)))
-                                (run-suffix-rules! node))
-                               ((using-default-rule? node)
-                                (when (>= %verbosity 3)
-                                  (format #t "~ATarget file ~a~A~a is using the default rule.~%~!"
-                                          (indent)
-                                          (lquo) (node-get-name node) (rquo)))
-                                (run-default-rule! node))
-                               (else
-                                (error "bad rules")))
-
-                              (if (passed? node)
-                                  (when (>= %verbosity 3)
-                                    (format #t "~ATarget file ~a~A~a has passed.~%~!"
-                                            (indent)
-                                            (lquo) (node-get-name node) (rquo)))
-                                  (when (>= %verbosity 3)
-                                    (format #t "~ATarget file ~a~A~a has failed.~%~!"
-                                            (indent)
-                                            (lquo) (node-get-name node) (rquo)))))))
-                        ;; else, children have failed
-                        (begin
-                          (when (>= %verbosity 3)
-                            (format #t "~AThe prerequisites of target file ~a~A~a have failed.~%~!"
-                                    (indent) (lquo) (node-get-name node) (rquo)))
-                          (set-fail! node))))
-                  ;; else, children aren't complete
-                  (begin
-                    (when (>= %verbosity 3)
-                      (format #t "~AThe prerequisites of target file ~a~A~a are incomplete.~%~!"
-                              (indent) (lquo) (node-get-name node) (rquo)))
-                    (let ((next (get-next-child node)))
-                      (when (>= %verbosity 3)
-                        (format #t "~ADescending node ~a~A~a ~a ~a~A~a.~%~!"
-                                (indent)
-                                (lquo) (node-get-name node) (rquo)
-                                (right-arrow)
-                                (lquo) (node-get-name next) (rquo)))
-                      (set! stack (cons node stack))
-                      (set! node next)))))
-            ;; else, this node is determined
-            (begin
-              (if (passed? node)
-                  (when (>= %verbosity 2)
-                    (format #t "~A~a~A~a: ~APASS~A~%~!"
-                            (indent) (lquo) (node-get-name node) (rquo)
-                            (green) (default)))
-                  (when (>= %verbosity 2)
-                    (format #t "~A~a~A~a: ~AFAIL~A~%~!"
-                            (indent) (lquo) (node-get-name node) (rquo)
-                            (red) (default))))
-              (if (not (null? stack))
-                  (begin
-                    (when (>= %verbosity 3)
-                      (format #t "~AAscending node ~a~A~a ~a ~a~A~a.~%~!"
-                              (indent)
-                              (lquo) (node-get-name node) (rquo)
-                              (right-arrow)
-                              (lquo) (node-get-name (car stack)) (rquo)))
-
-                    (set! node (car stack))
-                    (set! stack (cdr stack)))
-                  ;; else, there is no parent to this node
-                  (begin
-                    (when (>= %verbosity 3)
-                      (format #t "~ATarget file ~a~A~a has no parent.~%~!"
-                              (indent)
-                              (lquo) (node-get-name node) (rquo)))
-                    (if (passed? node)
-                        (when (>= %verbosity 1)
-                          (format #t "~A~a~A~a: ~ACOMPLETE~A~%~!"
-                                  (indent)
-                                  (lquo) (node-get-name node) (rquo)
-                                  (green) (default)))
-                        (when (>= %verbosity 1)
-                          (format #t "~A~a~A~a: ~ACOMPLETE~A~%~!"
-                                  (indent)
-                                  (lquo) (node-get-name node) (rquo)
-                                  (red) (default))))
-                    (break)))))))
+  (let ((tree (create-node root nodes)))
+    (set! %epoch (1+ %epoch))
+    (set! %wake '())
+    (set! %starved '())
+    (set! %running-jobs 0)
+    (when (>= %verbosity 3)
+      (out "Begin building target ~a~A~a.~%~!" (lquo) root (rquo)))
+    (when (undetermined? tree)
+      (request! tree #f))
+    (let loop ()
+      ;; Once the top-level target is decided, nothing more is
+      ;; started.  The jobs that are running are left to finish.
+      (when (undetermined? tree)
+        (pump!))
+      (cond
+       ((> %running-jobs 0)
+        (for-each (lambda (event)
+                    (command-finished! (car event) (cdr event) finish!))
+                  (wait-for-events!))
+        (loop))
+       ((undetermined? tree)
+        (scm-error 'misc-error "build"
+                   "Cannot make progress on target ~S" (list root) #f))))
+    (flush-output!)
+    (when (>= %verbosity 1)
+      (out "~a~A~a: ~ACOMPLETE~A~%~!"
+           (lquo) root (rquo)
+           (if (passed? tree) (green) (red))
+           (default)))
     ;; Return the command output of the root node
     (passed? tree)))

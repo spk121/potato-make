@@ -3,6 +3,18 @@ Potato Make NEWS -- history of user-visible changes.
 Version 1.0.2
 =============
 
+* New features
+
+  - Parallel builds.  With the new option -j N, or --jobs=N, the
+    recipes of up to N targets are run at the same time.  The
+    prerequisites of a target may then be built in any order.  Recipes
+    that are procedures are still run one at a time.  This needs Guile
+    3.0.9 or later.
+  - Potato Make now collects the output of the commands it runs and
+    writes it itself: standard output to the current output port and
+    standard error to the current error port, a line at a time.  A
+    command no longer writes directly to the terminal.
+
 * Changes: rules
 
   - A target rule that has no recipes now only adds prerequisites to

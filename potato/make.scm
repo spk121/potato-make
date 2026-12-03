@@ -83,6 +83,7 @@
     (ignore-errors                       (value #f))
     (continue-on-error (single-char #\k) (value #f))
     (no-execution      (single-char #\n) (value #f))
+    (jobs              (single-char #\j) (value #t))
     (ascii             (single-char #\A) (value #f))
     (strict            (single-char #\S) (value #f))
     ))
@@ -109,7 +110,7 @@ ID must be unique; duplicate IDs are ignored."
   (append option-spec %extension-option-spec))
 
 (define (display-help-and-exit argv0)
-  (format #t "~A [-hvVeEbknAS] [KEY=VALUE ...] [targets ...]~%" argv0)
+  (format #t "~A [-hvVeEbknAS] [-j N] [KEY=VALUE ...] [targets ...]~%" argv0)
   (format #t "    -h, --help                     print help and exit~%")
   (format #t "    -v, --version               print version and exit~%")
   (format #t "    -V 0..3, --verbosity=0..3~%")
@@ -124,6 +125,8 @@ ID must be unique; duplicate IDs are ignored."
   (format #t "                                     ignore all errors~%")
   (format #t "    -k, --continue-on-error~%")
   (format #t "           after an error, keep building other targets~%")
+  (format #t "    -j N, --jobs=N~%")
+  (format #t "         run the recipes of up to N targets at once~%")
   (format #t "    -n, --no-execution~%")
   (format #t "         only execute rules marked as 'always execute'~%")
   (format #t "    -A, --ascii~%")
@@ -199,6 +202,7 @@ arguments."
         (%opt-ignore-errors #f)
         (opt-continue-on-error #f)
         (%opt-no-execution #f)
+        (%opt-jobs 1)
         (%opt-ascii #f)
         (%opt-strict #f))
     (when (option-ref options 'help #f)
@@ -251,6 +255,13 @@ arguments."
       (set! opt-continue-on-error #t))
     (when (option-ref options 'no-execution #f)
       (set! %opt-no-execution #t))
+    (when (option-ref options 'jobs #f)
+      (let ((jobs (string->number (option-ref options 'jobs #f))))
+        (if (and jobs (exact-integer? jobs) (positive? jobs))
+            (set! %opt-jobs jobs)
+            (format (current-error-port)
+                    "Warning: ignoring invalid number of jobs ~s.~%"
+                    (option-ref options 'jobs #f)))))
     (when (option-ref options 'ascii #f)
       (set! %opt-ascii #t))
     (when (option-ref options 'strict #f)
@@ -280,7 +291,8 @@ arguments."
                         opt-continue-on-error
                         %opt-no-execution
                         %verbosity
-                        %opt-ascii)
+                        %opt-ascii
+                        %opt-jobs)
       (set! %opt-continue-on-error opt-continue-on-error)
       (set! %initialized #t)
       %targets

@@ -71,6 +71,7 @@ written in Guile Scheme.
 * Automatic Variables::         The target and prerequisites of a recipe.
 * Makevars::                    The variables of a build script.
 * The Build Algorithm::         How targets get built.
+* Parallel Builds::             Building several targets at once.
 * Built-in Rules and Makevars:: What @option{--builtins} provides.
 * Extensions::                  Adding command-line options.
 * Text and File Name Functions:: The @code{(potato lib)} module.
@@ -282,6 +283,10 @@ are still built: the remaining prerequisites of the targets that
 require it, and the remaining top-level targets.  The build as a whole
 has still failed.
 
+@item @option{-j @var{n}}, @option{--jobs=@var{n}}
+Run the recipes of up to @var{n} targets at the same time.  The
+default is 1.  @xref{Parallel Builds}.
+
 @item @option{-n}, @option{--no-execution}
 Skip normal recipe execution; run only the recipes marked
 @code{always-execute}.  The commands that were skipped are printed.
@@ -316,6 +321,7 @@ Some examples:
 ./makefile.scm --environment --verbosity=3 test
 ./makefile.scm --continue-on-error bad-target good-target
 ./makefile.scm --no-execution all
+./makefile.scm --jobs=8 all
 @end example
 
 @node Environment Variables
@@ -875,17 +881,19 @@ children, and none of its children are newer than it is.  Up-to-date
 nodes pass without running their recipes.  A target with no
 prerequisites is never up to date, so its recipes are always run.
 
-In a depth-first traversal, each node is built:
+Each node is built once the nodes that it depends on have been:
 
 @itemize
 @item
-For a @strong{target rule}, all of the children must pass, in order,
-before the recipes of the rule are run.
+For a @strong{target rule}, all of the children must pass before the
+recipes of the rule are run.  They are built in the order in which
+they are listed, unless more than one job is allowed, in which case
+they are built together.
 @item
 For @strong{suffix rules}, the children that are the sources of the
 rules are tried strictly in order of priority, until one passes.  That
 one is the selected source.  Then the prerequisites that were added by
-target rules, if any, must all pass, in order.  Then the recipes of
+target rules, if any, must all pass.  Then the recipes of
 the suffix rule of the selected source are run.  If they fail, no
 other suffix rule is tried.  The other sources play no part in
 deciding whether the node is up to date.
@@ -910,6 +918,47 @@ Otherwise, every target that requires the failed one has failed
 without its remaining prerequisites being considered, and the build
 stops.
 @end itemize
+
+@node Parallel Builds
+@chapter Parallel Builds
+
+With the option @option{--jobs=@var{n}}, the recipes of up to @var{n}
+targets are run at the same time.  A target is still never built
+before its prerequisites are, but the prerequisites of a target are
+built together and may finish in any order.  A script that only works
+because its prerequisites happen to be built in the order they are
+listed is missing a prerequisite somewhere, and will break.
+
+The recipes of a single rule are always run one after the other.
+
+Only shell commands are run in parallel.  A recipe that is a procedure
+is called by Potato Make itself, and while it runs, nothing else is
+started and no output is shown, although commands that are already
+running carry on.  So a procedure recipe can safely change the
+variables of the script, but it should be quick.
+
+The top-level targets are built one after the other.  To build
+several things together, make them the prerequisites of one target.
+
+When a recipe fails, no more jobs are started, and the build ends once
+the jobs that are already running have finished.  With
+@option{--continue-on-error}, every target that doesn't depend on the
+failure is built.
+
+Potato Make collects the output of the commands and writes it itself,
+so that all of the output of a build comes from one place, in the
+order in which it was produced.  The output of commands that run at
+the same time is interleaved, but only in whole lines.  The standard
+output of a command is written to the current output port, and its
+standard error to the current error port.  This is so whether or not
+there is more than one job, and it means that a command never finds
+itself writing to a terminal.
+
+Parallel builds need Guile 3.0.9 or later, with threads.  Without
+them, and whenever an alternate system driver is installed
+(@pxref{Testing Build Scripts}), each command is run to completion
+before anything else is done, its output is not collected, and
+@option{--jobs} has no effect.
 
 @node Built-in Rules and Makevars
 @chapter Built-in Rules and Makevars

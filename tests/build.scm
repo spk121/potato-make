@@ -4,6 +4,7 @@
 ;;; to exercise the timestamp logic and the dependency tree.
 
 (use-modules (potato make)
+             (ice-9 rdelim)
              (srfi srfi-1)
              (srfi srfi-64)
              (tests common))
@@ -987,6 +988,185 @@ then fails."
    (: "all" '() (~k "first") "second")
    (let ((result (execute)))
      (list result (commands)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Parallel jobs
+
+(define (jobs n)
+  (list "test" "--verbosity=0" (string-append "--jobs=" (number->string n))))
+
+(define (rendezvous me other)
+  "A command that succeeds only if the command for OTHER is running at
+the same time as it is."
+  (string-append
+   "touch " me ".started; "
+   "n=0; while [ ! -f " other ".started ]; do "
+   "n=$((n+1)); [ $n -gt 40 ] && exit 1; sleep 0.05; done"))
+
+(test-assert "With two jobs, two targets are built at the same time."
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 2))
+   (: "all" '("a" "b"))
+   (: "a" '() (rendezvous "a" "b"))
+   (: "b" '() (rendezvous "b" "a"))
+   (execute)))
+
+(test-assert "With one job, they are not."
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 1))
+   (: "all" '("a" "b"))
+   (: "a" '() (rendezvous "a" "b"))
+   (: "b" '() (rendezvous "b" "a"))
+   (not (execute))))
+
+(test-assert "No more targets are built at once than there are jobs."
+  ;; Three targets could run together, but only two may.
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 2))
+   (let ((crowded
+          (lambda (me)
+            (string-append
+             "touch " me ".running; sleep 0.2; "
+             "[ $(ls *.running | wc -l) -le 2 ] || touch crowded; "
+             "rm " me ".running"))))
+     (: "all" '("a" "b" "c"))
+     (: "a" '() (crowded "a"))
+     (: "b" '() (crowded "b"))
+     (: "c" '() (crowded "c")))
+   (and (execute)
+        (not (file-exists? "crowded")))))
+
+(test-equal "With many jobs, a target still waits for its prerequisites."
+  '(#t "gen\nlib\napp\n")
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 8))
+   (: "all" '("app" "lib"))
+   (: "app" '("lib" "gen") "sleep 0.05; echo app >> log")
+   (: "lib" '("gen") "sleep 0.1; echo lib >> log")
+   (: "gen" '() "sleep 0.1; echo gen >> log")
+   (let ((result (execute)))
+     (list result (call-with-input-file "log" read-string)))))
+
+(test-equal "With many jobs, a failure lets running jobs finish and starts no more."
+  '(#f #t #f)
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 4))
+   (: "all" '("bad" "slow") "touch all.done")
+   (: "bad" '() "false")
+   (: "slow" '() "sleep 0.3; touch slow.done")
+   (let ((result (execute)))
+     (list result (file-exists? "slow.done") (file-exists? "all.done")))))
+
+(test-equal "With many jobs and -k, everything that can be built is built."
+  '(#f #t #t #f)
+  (in-temp-dir
+   (use-real-system!)
+   (initialize '("test" "--verbosity=0" "--jobs=4" "--continue-on-error"))
+   (: "all" '("left" "right") "touch all.done")
+   (: "left" '("bad" "x") "touch left.done")
+   (: "right" '("y") "touch right.done")
+   (: "bad" '() "sleep 0.1; false")
+   (: "x" '() "sleep 0.2; touch x.done")
+   (: "y" '() "sleep 0.2; touch y.done")
+   (let ((result (execute)))
+     (list result
+           (file-exists? "x.done")
+           (file-exists? "right.done")
+           (or (file-exists? "left.done") (file-exists? "all.done"))))))
+
+(test-equal "With many jobs, each recipe sees its own automatic variables."
+  '(#t ("a:a.in" "b:b.in" "c:c.in"))
+  (in-temp-dir
+   (use-real-system!)
+   (for-each (lambda (name) (touch name old)) '("a.in" "b.in" "c.in"))
+   (initialize (jobs 3))
+   (let* ((seen '())
+          (note (lambda ()
+                  (set! seen (cons (string-append ($@) ":" ($<)) seen))
+                  #t)))
+     (: "all" '("a" "b" "c"))
+     (: "a" '("a.in") "sleep 0.3" note)
+     (: "b" '("b.in") "sleep 0.1" note)
+     (: "c" '("c.in") "sleep 0.2" note)
+     (let ((result (execute)))
+       (list result (sort seen string<?))))))
+
+(test-equal "The output of a command is written by the build itself."
+  '(#t "hello\nworld\n")
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 2))
+   (: "all" '() "echo hello; echo world")
+   (let* ((result #f)
+          (output (output-of (set! result (execute)))))
+     (list result output))))
+
+(test-equal "The error output of a command goes to the error port."
+  '(#t "" "oops\n")
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 2))
+   (: "all" '() "echo oops >&2")
+   (let* ((result #f)
+          (output #f)
+          (errors (with-error-to-string
+                    (lambda ()
+                      (set! output (output-of (set! result (execute))))))))
+     (list result output errors))))
+
+(test-equal "The lines of commands that run together are never mixed up."
+  '(#t #t)
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 4))
+   (let ((chatter
+          (lambda (word)
+            (string-append "for i in 1 2 3 4 5 6 7 8 9 10; do echo "
+                           word word word word "; done"))))
+     (: "all" '("a" "b" "c" "d"))
+     (: "a" '() (chatter "alpha"))
+     (: "b" '() (chatter "bravo"))
+     (: "c" '() (chatter "charlie"))
+     (: "d" '() (chatter "delta")))
+   (let* ((result #f)
+          (output (output-of (set! result (execute))))
+          (lines (filter (lambda (line) (not (string-null? line)))
+                         (string-split output #\newline))))
+     (list result
+           (and (= 40 (length lines))
+                (every (lambda (line)
+                         (member line '("alphaalphaalphaalpha"
+                                        "bravobravobravobravo"
+                                        "charliecharliecharliecharlie"
+                                        "deltadeltadeltadelta")))
+                       lines)
+                #t)))))
+
+(test-equal "A stand-in for the system procedure is called by the build itself."
+  '(#t ("build a" "build b" "build all"))
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize (jobs 4))
+   (: "all" '("a" "b") "build all")
+   (: "a" '() "build a")
+   (: "b" '() "build b")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-assert "An invalid number of jobs is ignored, with a warning."
+  (in-temp-dir
+   (use-stub-system!)
+   (let ((warning (with-error-to-string
+                    (lambda ()
+                      (initialize '("test" "--verbosity=0" "--jobs=lots"))))))
+     (: "all" '() "build all")
+     (and (string-contains warning "Warning")
+          (execute)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Output
