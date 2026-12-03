@@ -273,13 +273,15 @@ installs it as the system driver.  Returns the old system driver."
 ;; NODE STRUCT AND METHODS
 
 (define-record-type <node>
-  (make-node name parent status)
+  (make-node name status)
   node?
   ;; For a real target, this is a filename. For a phony target it is
   ;; just a label.
   (name      node-get-name node-set-name!)
-  ;; A <node> which is the parent of this node, or #f.
-  (parent    node-get-parent node-set-parent!)
+  ;; N.B.: a node has no parent field.  The nodes form a directed
+  ;; acyclic graph, not a tree: a node that is a prerequisite of
+  ;; several targets is shared between them, so it may have many
+  ;; parents.
   ;; If 'name' is a regular file, mtime holds its last modification
   ;; time in nanoseconds since the epoch. If 'name' does not exist,
   ;; _mtime is #f.
@@ -395,18 +397,10 @@ installs it as the system driver.  Returns the old system driver."
                   #f))
             children)))))
 
-(define (has-parent? node)
-  (if (node-get-parent node)
-      #t
-      #f))
-
 (define (has-children? node)
   (if (null? (node-get-children node))
       #f
       #t))
-
-(define (get-parent node)
-  (node-get-parent node))
 
 (define (up-to-date? node)
   "Checks if node is up to date:
@@ -427,16 +421,10 @@ installs it as the system driver.  Returns the old system driver."
               #t
               #f)))))
 
-(define (node-depth node)
-  (let loop ((depth 0)
-             (cur node))
-    (if (has-parent? cur)
-        (loop (1+ depth) (get-parent cur))
-        ;;
-        depth)))
-
-(define (node-depth-string node)
-  (make-string (* 2 (node-depth node)) #\space))
+(define (depth-string depth)
+  "The indentation used when printing messages about a node that is
+DEPTH levels below the top-level target."
+  (make-string (* 2 depth) #\space))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; AUTOMATIC VARIABLES
@@ -801,18 +789,55 @@ and no rule applies to it."
   (and (using-default-rule? node)
        (not (node-get-mtime node))))
 
-(define* (create-node name parent #:optional (suffix-chain '()))
-  "Constructs a tree of nodes, with name as the root node.
+(define (circular-dependency name path)
+  "Signals that the target NAME depends on itself.  PATH is the list
+of names of the targets that lead to NAME, innermost first."
+  (let* ((members (let loop ((path path))
+                    (cond
+                     ((null? path) '())
+                     ((string=? name (car path)) (list name))
+                     (else (cons (car path) (loop (cdr path)))))))
+         (cycle (append (reverse members) (list name)))
+         (text (fold (lambda (elem prev)
+                       (string-append prev " -> " elem))
+                     (car cycle)
+                     (cdr cycle))))
+    (scm-error 'misc-error "create-node"
+               "Circular dependency: ~A" (list text) #f)))
+
+(define* (create-node name nodes #:optional (suffix-chain '()) (path '()))
+  "Returns the node for the target NAME, constructing it and the nodes
+of all its prerequisites if necessary.
+
+NODES is a hash table from target names to nodes.  There is exactly
+one node per target name, so when several targets share a
+prerequisite, they share its node, and the result is a directed
+acyclic graph.  While a node is under construction, its entry in NODES
+is the symbol 'in-progress.  Meeting such an entry again means that a
+target depends on itself, which is an error.
+
 SUFFIX-CHAIN is the list of suffix rules that have been applied, one
-after the other, to get from an ancestor to this node."
-  (when (and (node? parent) (> (node-depth parent) 30))
-    (error "Stack overflow"))
-  (let ((node (make-node name parent 'undetermined)))
+after the other, to get from an ancestor to this node.  PATH is the
+list of names of the targets that led to this one, innermost first."
+  (let ((existing (hash-ref nodes name)))
+    (cond
+     ((eq? existing 'in-progress)
+      (circular-dependency name path))
+     (existing
+      existing)
+     (else
+      (hash-set! nodes name 'in-progress)
+      (let ((node (construct-node name nodes suffix-chain path)))
+        (hash-set! nodes name node)
+        node)))))
+
+(define (construct-node name nodes suffix-chain path)
+  "Does the work of create-node for a target that has no node yet."
+  (let ((node (make-node name 'undetermined))
+        (path (cons name path)))
     (node-set-children! node '())
     (node-set-rules! node '())
     (node-set-rule-type! node 'default)
-    ;; FIXME: here check that this name differs from all ancestor's
-    ;; names
 
     ;; Try to the file's modification time.
     (when (file-exists? name)
@@ -840,7 +865,7 @@ after the other, to get from an ancestor to this node."
               ;; Oooh, recursion!
               (node-set-children! node
                                   (map (lambda (prereq)
-                                         (create-node prereq node))
+                                         (create-node prereq nodes '() path))
                                        (target-rule-get-prerequisites rule))))
             ;; else
             (if (not (null? rest))
@@ -857,7 +882,17 @@ after the other, to get from an ancestor to this node."
            ;; suffix rules.  Otherwise a rule with an empty target
            ;; suffix, which matches every name, would recurse forever.
            (when (and (string-suffix? targ name)
-                      (not (memq rule suffix-chain)))
+                      (not (memq rule suffix-chain))
+                      ;; Nor may a suffix rule lead back to a target
+                      ;; that is still under construction, such as
+                      ;; when there are both ".a" -> ".b" and ".b" ->
+                      ;; ".a" rules.  Such a rule just doesn't apply.
+                      (not (eq? 'in-progress
+                                (hash-ref nodes
+                                          (string-append
+                                           (string-drop-right
+                                            name (string-length targ))
+                                           (suffix-rule-get-source rule))))))
              ;; For suffix rules, there will be exactly one child per
              ;; rule and the name of the child is constructed from a
              ;; suffix and the parent's name.
@@ -868,8 +903,9 @@ after the other, to get from an ancestor to this node."
                       (string-drop-right name targ-len)
                       src))
                     ;; Note the recursion here.
-                    (child (create-node prereq node
-                                        (cons rule suffix-chain))))
+                    (child (create-node prereq nodes
+                                        (cons rule suffix-chain)
+                                        path)))
                ;; A suffix rule only applies if its source exists or
                ;; can be made.  This is what lets a hand-written
                ;; "foo.c" be used when there is also a ".y" -> ".c"
@@ -893,67 +929,77 @@ after the other, to get from an ancestor to this node."
     ;; And node is ready to go
     node))
 
-(define (build root)
-  "Give a tree of <node>, this executes the recipes therein.
-This is where the magic happens."
-  (let ((tree (create-node root #f)))
-    (let ((node tree))
+(define* (build root #:optional (nodes (make-hash-table)))
+  "Constructs the graph of <node> for the target ROOT, and executes
+the recipes therein.  This is where the magic happens.
+
+NODES is a hash table from target names to nodes.  When several
+targets are built one after the other, passing the same table to each
+call lets them share the nodes they have in common, so that nothing is
+built twice."
+  (let* ((tree (create-node root nodes))
+         (node tree)
+         ;; The nodes between the root and the current node, innermost
+         ;; first.  Since a node may have many parents, this is how we
+         ;; find our way back up.
+         (stack '()))
+    (let ((indent (lambda () (depth-string (length stack)))))
       (when (>= %verbosity 3)
         (format #t "~ABegin building target ~a~A~a.~%~!"
-                (node-depth-string node) (lquo) (node-get-name node) (rquo)))
+                (indent) (lquo) (node-get-name node) (rquo)))
       (while #t
         (when (>= %verbosity 3)
           (format #t "~AConsidering target ~a~A~a.~%~!"
-                  (node-depth-string node) (lquo) (node-get-name node) (rquo)))
+                  (indent) (lquo) (node-get-name node) (rquo)))
         (if (undetermined? node)
             (begin
               (when (>= %verbosity 3)
                 (format #t "~ATarget file ~a~A~a is undetermined.~%~!"
-                        (node-depth-string node) (lquo) (node-get-name node) (rquo))
+                        (indent) (lquo) (node-get-name node) (rquo))
                 (unless (node-get-mtime node)
                   (format #t "~AFile ~a~A~a does not exist.~%~!"
-                          (node-depth-string node) (lquo) (node-get-name node) (rquo))))
+                          (indent) (lquo) (node-get-name node) (rquo))))
               (if (children-complete? node)
                   (begin
                     (when (and (>= %verbosity 3) (has-children? node))
                       (format #t "~AFinished prerequisites of target file ~a~A~a.~%~!"
-                              (node-depth-string node) (lquo) (node-get-name node) (rquo)))
+                              (indent) (lquo) (node-get-name node) (rquo)))
                     (if (children-passed? node)
                         (begin
                           (when (and (>= %verbosity 3) (has-children? node))
                             (format #t "~AThe prerequisites of target file ~a~A~a have passed.~%~!"
-                                    (node-depth-string node) (lquo) (node-get-name node) (rquo)))
+                                    (indent) (lquo) (node-get-name node) (rquo)))
                           (if (up-to-date? node)
                             (begin
                               (when (node-get-mtime node)
                                 (when (>= %verbosity 3)
                                   (format #t "~ATarget file ~a~A~a is up to date.~%~!"
-                                          (node-depth-string node)
+                                          (indent)
                                           (lquo) (node-get-name node) (rquo))))
                               (set-pass! node))
                             ;; else, not up to date
                             (begin
                               (when (>= %verbosity 3)
                                 (format #t "~ATarget file ~a~A~a is not up to date.~%~!"
-                                        (node-depth-string node)
+                                        (indent)
                                         (lquo) (node-get-name node) (rquo)))
                               (cond
                                ((using-target-rule? node)
                                 (when (>= %verbosity 3)
                                   (format #t "~ATarget file ~a~A~a has a target rule.~%~!"
-                                          (node-depth-string node)
+                                          (indent)
                                           (lquo) (node-get-name node) (rquo)))
                                 (run-target-rule! node))
                                ((using-suffix-rules? node)
                                 (when (>= %verbosity 3)
                                   (format #t "~ATarget file ~a~A~a has a suffix rule.~%~!"
-                                          (node-depth-string node)
+                                          (indent)
                                           (lquo) (node-get-name node) (rquo)))
                                 (run-suffix-rules! node))
                                ((using-default-rule? node)
                                 (when (>= %verbosity 3)
                                   (format #t "~ATarget file ~a~A~a is using the default rule.~%~!"
-                                          (node-depth-string node)
+                                          (indent)
                                           (lquo) (node-get-name node) (rquo)))
                                 (run-default-rule! node))
                                (else
@@ -962,68 +1008,69 @@ This is where the magic happens."
                               (if (passed? node)
                                   (when (>= %verbosity 3)
                                     (format #t "~ATarget file ~a~A~a has passed.~%~!"
-                                            (node-depth-string node)
+                                            (indent)
                                             (lquo) (node-get-name node) (rquo)))
                                   (when (>= %verbosity 3)
                                     (format #t "~ATarget file ~a~A~a has failed.~%~!"
-                                            (node-depth-string node)
+                                            (indent)
                                             (lquo) (node-get-name node) (rquo)))))))
                         ;; else, children have failed
                         (begin
                           (when (>= %verbosity 3)
                             (format #t "~AThe prerequisites of target file ~a~A~a have failed.~%~!"
-                                    (node-depth-string node) (lquo) (node-get-name node) (rquo)))
+                                    (indent) (lquo) (node-get-name node) (rquo)))
                           (set-fail! node))))
                   ;; else, children aren't complete
                   (begin
                     (when (>= %verbosity 3)
                       (format #t "~AThe prerequisites of target file ~a~A~a are incomplete.~%~!"
-                              (node-depth-string node) (lquo) (node-get-name node) (rquo)))
+                              (indent) (lquo) (node-get-name node) (rquo)))
                     (let ((next (get-next-child node)))
                       (when (>= %verbosity 3)
                         (format #t "~ADescending node ~a~A~a ~a ~a~A~a.~%~!"
-                                (node-depth-string node)
+                                (indent)
                                 (lquo) (node-get-name node) (rquo)
                                 (right-arrow)
                                 (lquo) (node-get-name next) (rquo)))
-                      (set! node (get-next-child node))
-                      ))))
+                      (set! stack (cons node stack))
+                      (set! node next)))))
             ;; else, this node is determined
             (begin
               (if (passed? node)
                   (when (>= %verbosity 2)
                     (format #t "~A~a~A~a: ~APASS~A~%~!"
-                            (node-depth-string node) (lquo) (node-get-name node) (rquo)
+                            (indent) (lquo) (node-get-name node) (rquo)
                             (green) (default)))
                   (when (>= %verbosity 2)
                     (format #t "~A~a~A~a: ~AFAIL~A~%~!"
-                            (node-depth-string node) (lquo) (node-get-name node) (rquo)
+                            (indent) (lquo) (node-get-name node) (rquo)
                             (red) (default))))
-              (if (has-parent? node)
+              (if (not (null? stack))
                   (begin
                     (when (>= %verbosity 3)
                       (format #t "~AAscending node ~a~A~a ~a ~a~A~a.~%~!"
-                              (node-depth-string node)
+                              (indent)
                               (lquo) (node-get-name node) (rquo)
                               (right-arrow)
-                              (lquo) (node-get-name (node-get-parent node)) (rquo)))
+                              (lquo) (node-get-name (car stack)) (rquo)))
 
-                    (set! node (get-parent node)))
+                    (set! node (car stack))
+                    (set! stack (cdr stack)))
                   ;; else, there is no parent to this node
                   (begin
                     (when (>= %verbosity 3)
                       (format #t "~ATarget file ~a~A~a has no parent.~%~!"
-                              (node-depth-string node)
+                              (indent)
                               (lquo) (node-get-name node) (rquo)))
                     (if (passed? node)
                         (when (>= %verbosity 1)
                           (format #t "~A~a~A~a: ~ACOMPLETE~A~%~!"
-                                  (node-depth-string node)
+                                  (indent)
                                   (lquo) (node-get-name node) (rquo)
                                   (green) (default)))
                         (when (>= %verbosity 1)
                           (format #t "~A~a~A~a: ~ACOMPLETE~A~%~!"
-                                  (node-depth-string node)
+                                  (indent)
                                   (lquo) (node-get-name node) (rquo)
                                   (red) (default))))
                     (break)))))))

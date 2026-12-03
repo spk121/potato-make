@@ -393,6 +393,127 @@ principle, make it from a source that does not exist."
      seen)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; The dependency graph
+
+(define (circular-dependency-message thunk)
+  "Call THUNK, and return the message of the error it raises, or #f
+if it doesn't raise one."
+  (catch 'misc-error
+    (lambda () (thunk) #f)
+    (lambda (key subr message args . rest)
+      (apply format #f message args))))
+
+(test-equal "A prerequisite shared by two targets is built only once."
+  '(#t ("build gen" "build a" "build b"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "in" old)
+   (initialize quiet)
+   (: "all" '("a" "b"))
+   (: "a" '("gen") "build a")
+   (: "b" '("gen") "build b")
+   (: "gen" '("in") "build gen")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "A build with a shared prerequisite is up to date after one run."
+  '(#t #t ())
+  (in-temp-dir
+   (use-real-system!)
+   (touch "in" old "hello")
+   (let* ((rules (lambda ()
+                   (initialize quiet)
+                   (: "all" '("a" "b"))
+                   (: "a" '("gen") (~ "cp" $< $@))
+                   (: "b" '("gen") (~ "cp" $< $@))
+                   (: "gen" '("in") (~ "cp" $< $@))))
+          (first (begin (rules) (execute)))
+          (second (begin (use-stub-system!) (rules) (execute))))
+     (list first second (commands)))))
+
+(test-equal "A shared prerequisite that fails is tried only once."
+  '(#f ("build gen"))
+  (in-temp-dir
+   (reset-commands!)
+   (install-alternate-system-driver stub-system-fail)
+   (touch "in" old)
+   (initialize '("test" "--verbosity=0" "--continue-on-error"))
+   (: "a" '("gen") "build a")
+   (: "b" '("gen") "build b")
+   (: "gen" '("in") "build gen")
+   (let ((result (execute #:targets '("a" "b"))))
+     (list result (commands)))))
+
+(test-assert "A target that depends on itself is an error."
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize quiet)
+   (: "a" '("a") "build a")
+   (let ((message (circular-dependency-message execute)))
+     (and message
+          (string-contains message "Circular dependency: a -> a")
+          (null? (commands))))))
+
+(test-assert "A cycle of targets is an error that names the cycle."
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize quiet)
+   (: "all" '("a") "build all")
+   (: "a" '("b") "build a")
+   (: "b" '("c") "build b")
+   (: "c" '("a") "build c")
+   (let ((message (circular-dependency-message execute)))
+     (and message
+          (string-contains message "Circular dependency: a -> b -> c -> a")
+          (null? (commands))))))
+
+(test-equal "A long chain of prerequisites can be built."
+  '(#t 100 "build t99" "build t0")
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize quiet)
+   (let ((name (lambda (i) (string-append "t" (number->string i)))))
+     (for-each (lambda (i)
+                 (: (name i)
+                    (if (= i 99) '() (list (name (1+ i))))
+                    (string-append "build " (name i))))
+               (iota 100)))
+   (let ((result (execute)))
+     (list result (length (commands)) (first (commands)) (last-command)))))
+
+(test-equal "A graph with a great many paths is built in reasonable time."
+  ;; Forty layers of two targets, each of which requires both targets
+  ;; of the next layer.  There are 2^40 paths from the top to the
+  ;; bottom, but only 81 targets.
+  '(#t 81)
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize quiet)
+   (let ((name (lambda (side i) (string-append side (number->string i)))))
+     (: "all" (list (name "l" 0) (name "r" 0)) "build all")
+     (for-each (lambda (i)
+                 (let ((prereqs (if (= i 39)
+                                    '()
+                                    (list (name "l" (1+ i))
+                                          (name "r" (1+ i))))))
+                   (: (name "l" i) prereqs (string-append "build " (name "l" i)))
+                   (: (name "r" i) prereqs (string-append "build " (name "r" i)))))
+               (iota 40)))
+   (let ((result (execute)))
+     (list result (length (commands))))))
+
+(test-equal "Suffix rules that are each other's inverse don't form a cycle."
+  '(#t ("a-to-b foo.a"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.a" old)
+   (initialize quiet)
+   (-> ".a" ".b" (~ "a-to-b" $<))
+   (-> ".b" ".a" (~ "b-to-a" $<))
+   (let ((result (execute #:targets '("foo.b"))))
+     (list result (commands)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Output
 
 (define (build-with-arguments . args)

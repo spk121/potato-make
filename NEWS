@@ -28,6 +28,15 @@ Version 1.0.1
     --builtins option.
   - A suffix rule with an empty target suffix no longer causes a
     "Stack overflow" error when its source file has no target rule.
+  - A prerequisite that is shared by several targets is built only
+    once per run.  It used to be built once for each target that
+    required it, which also left the first of those targets out of
+    date, so that a second run was needed to finish the build.
+  - A target that depends on itself, directly or indirectly, is
+    reported as a "Circular dependency" error that names the targets
+    involved, instead of a "Stack overflow" error.
+  - There is no longer a limit of 30 on the depth of a chain of
+    prerequisites.
   - In suffix rules, $< and $* are correct when the target suffix
     contains more than one period or is empty.
   - The built-in suffix rules look up their makevars when they are

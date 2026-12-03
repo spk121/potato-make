@@ -787,11 +787,22 @@ and the @sc{cdr} is the priority level, an integer.
 The top-level targets are given on the command line.  If none are,
 the first target rule in the script is used.
 
-For each top-level target, a tree of prerequisites is created.  If a
+For each top-level target, a graph of prerequisites is created.  If a
 target has a target rule, its children are the prerequisites of that
 rule.  Otherwise, if its name ends with the target suffix of one or
 more suffix rules, its children are the files that would fulfill those
-suffix rules.  This continues until the tree is populated.
+suffix rules.  This continues until the graph is populated.
+
+There is one node per target name.  A target that is a prerequisite of
+several other targets is shared between them, and so it is built at
+most once per run, even when several top-level targets require it.
+
+It is an error for a target to be its own prerequisite, whether
+directly or by way of other targets.  The build stops with a
+@samp{Circular dependency} error before any recipe for that top-level
+target is run.  Suffix
+rules never cause this error: a suffix rule that would lead back to a
+target that is already being considered is just not used.
 
 Then the modification times are found for all of the targets that
 exist as files.

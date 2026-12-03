@@ -310,23 +310,26 @@ targets listed on the parsed command-line are used."
   ;; Build each target in order.
   (if (null? targets)
       #t
+      ;; The targets share one table of nodes, so that what they have
+      ;; in common is built only once.
       (let loop ((target (car targets))
                  (rest (cdr targets))
-                 (all-passed? #t))
-        (if (build target)
+                 (all-passed? #t)
+                 (nodes (make-hash-table)))
+        (if (build target nodes)
             (begin
               (print "The recipe ~a~A~a finished successfully.~%"
                      (lquo) target (rquo))
               (if (null? rest)
                   all-passed?
-                  (loop (car rest) (cdr rest) all-passed?)))
+                  (loop (car rest) (cdr rest) all-passed? nodes)))
 
             ;; else, this target has failed
             (begin
               (print "The recipe for ~a~A~a has failed.~%"
                      (lquo) target (rquo))
               (if (and %opt-continue-on-error (not (null? rest)))
-                  (loop (car rest) (cdr rest) #f)
+                  (loop (car rest) (cdr rest) #f nodes)
                   #f))))))
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
