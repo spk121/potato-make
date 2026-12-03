@@ -27,7 +27,7 @@
     (-> ".c" ".o"
         (~ "cc -c" $<))
     (: "foo.c" '() #t)
-    (execute)
+    (execute #:exit? #f)
     %cmd))
 
 (test-equal "Suffix rule using procedure returning #t."
@@ -38,7 +38,7 @@
         (lambda ()
           #t))
     (: "foo.c" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "Suffix rule using procedure returning #f."
   #f
@@ -48,7 +48,7 @@
         (lambda ()
           #f))
     (: "foo.c" '() #t)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "Suffix rule using procedure returning string."
   "cc -o foo.o foo.c"
@@ -58,7 +58,7 @@
         (lambda ()
           "cc -o foo.o foo.c"))
     (: "foo.c" '() #t)
-    (execute)
+    (execute #:exit? #f)
     %cmd))
 
 (test-equal "Multiple possible suffix rules using procedure returning string."
@@ -79,7 +79,7 @@
     (: "foo.c" '() #f)
     (: "foo.d" '() #t)
     (: "foo.e" '() #f)
-    (execute)
+    (execute #:exit? #f)
     %cmd))
 
 (test-equal "Suffix rule maps different suffix lengths correctly."
@@ -89,7 +89,7 @@
     (-> ".scm" ".go"
         (~ "guild compile" $<))
     (: "foo.scm" '() #t)
-    (execute)
+    (execute #:exit? #f)
     %cmd))
 
 (test-equal "Suffix rule works when source has no extension."
@@ -99,7 +99,7 @@
     (-> "" ".o"
         (~ "cc -c" $<))
     (: "foo" '() #t)
-    (execute)
+    (execute #:exit? #f)
     %cmd))
 
 (test-equal "Suffix rule works when target has no extension."
@@ -109,7 +109,7 @@
     (-> ".c" ""
         (~ "cc -o" $@ $<))
     (: "foo.c" '() #t)
-    (execute)
+    (execute #:exit? #f)
     %cmd))
 
 (test-assert "Invalid suffix rule with same extension is ignored and warns."
@@ -120,7 +120,7 @@
           (~ "SHOULD-NOT-RUN" $<))
       (set! %cmd #f)
       (: "foo.c" '() #t)
-      (execute)
+      (execute #:exit? #f)
       (and (null? %suffix-rules)
            (not %cmd)
            (string-contains
@@ -135,7 +135,7 @@
           (~ "SHOULD-NOT-RUN" $<))
       (set! %cmd #f)
       (: "foo" '() #t)
-      (execute)
+      (execute #:exit? #f)
       (and (null? %suffix-rules)
            (not %cmd)
            (string-contains

@@ -4,9 +4,10 @@ Installing Potato Make
 Requirements
 ------------
 
-  - GNU Guile 3.0 or 2.2, with its development files
+  - GNU Guile 3.0, with its development files
     (the package is called guile-3.0-dev on Debian and Ubuntu,
-    and guile30-devel on Fedora)
+    and guile30-devel on Fedora).  Parallel builds need Guile
+    3.0.9 or later.
   - make
 
 and, only when building from a Git checkout rather than from a

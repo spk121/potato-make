@@ -71,6 +71,7 @@ written in Guile Scheme.
 * Automatic Variables::         The target and prerequisites of a recipe.
 * Makevars::                    The variables of a build script.
 * The Build Algorithm::         How targets get built.
+* Parallel Builds::             Building several targets at once.
 * Built-in Rules and Makevars:: What @option{--builtins} provides.
 * Extensions::                  Adding command-line options.
 * Text and File Name Functions:: The @code{(potato lib)} module.
@@ -112,7 +113,8 @@ standard Scheme variables.
 @node Installation
 @chapter Installation
 
-Potato Make requires GNU Guile, version 2.2 or 3.0.  It is built with
+Potato Make requires GNU Guile, version 3.0.  Parallel builds need
+version 3.0.9 or later (@pxref{Parallel Builds}).  It is built with
 the usual GNU build system commands.
 
 @example
@@ -175,7 +177,8 @@ the bottom of the script:
 @code{initialize} parses arguments and prepares the build context.
 It reads the process command line and applies options, makevar
 assignments (@samp{KEY=VALUE}), and target names.  @code{execute}
-then builds the selected targets.
+then builds the selected targets, and exits with a status that says
+whether the build succeeded.
 
 Here is a complete, simple example.
 
@@ -224,18 +227,30 @@ targets.
 The return value is the list of targets named in the arguments.
 @end deffn
 
-@deffn Procedure execute [#:targets targets]
+@deffn Procedure execute [#:targets targets] [#:exit? exit?]
 Build targets.  @var{targets}, if provided, is a list of the names of
 the targets to build.  Otherwise, the targets named in the arguments
 to @code{initialize} are built.  If there were none, the first target
 rule in the script is built.
 
-The return value is @code{#t} if every target was built
-successfully, and @code{#f} otherwise.  To have the exit status of
-the script report whether the build succeeded, end the script with
+When the build is over, @code{execute} exits.  The exit status is 0
+if every target was built successfully, and 1 otherwise, so that
+whatever ran the script, be it a shell, another build tool, or a
+continuous integration service, learns whether the build succeeded.
+Nothing that comes after the call to @code{execute} in a script is
+evaluated.
+
+If @var{exit?} is provided and is @code{#f}, @code{execute} returns
+instead of exiting.  The return value is @code{#t} if every target was
+built successfully, and @code{#f} otherwise.  This is for scripts that
+have more to do after the build, and for calling @code{execute} from
+the REPL or from a test.
 
 @example
-(exit (execute))
+(unless (execute #:exit? #f)
+  (display "The build failed.  Tidying up.\n")
+  (delete-file "build.lock")
+  (exit 1))
 @end example
 @end deffn
 
@@ -276,14 +291,39 @@ Makevars}.
 Ignore recipe failures and continue.
 
 @item @option{-k}, @option{--continue-on-error}
-Continue building later top-level targets after a failure.
+Keep going after a failure.  A target whose recipe has failed, and
+every target that requires it, has failed, but all the other targets
+are still built: the remaining prerequisites of the targets that
+require it, and the remaining top-level targets.  The build as a whole
+has still failed.
+
+@item @option{-j @var{n}}, @option{--jobs=@var{n}}
+Run the recipes of up to @var{n} targets at the same time.  The
+default is 1.  @xref{Parallel Builds}.
 
 @item @option{-n}, @option{--no-execution}
 Skip normal recipe execution; run only the recipes marked
 @code{always-execute}.  The commands that were skipped are printed.
 
 @item @option{-A}, @option{--ascii}
-Use ASCII-only output and no colors.
+Use ASCII-only output and no colors.  This overrides
+@option{--color}.
+
+@item @option{--color=always}, @option{--color=never}, @option{--color=auto}
+Whether to use colors in messages.  The default is @samp{auto}.
+
+With @samp{auto}, the standard output and the standard error are
+examined when the script is initialized, before anything is built, and
+each one on its own, since they may lead to different places.  Colors
+are used on one that is a terminal, unless the environment variable
+@env{NO_COLOR} is set, or @env{TERM} is unset or is @samp{dumb}.  So
+there are no color codes in output that is redirected to a file or to
+another program.
+
+In the same way, characters outside of ASCII, such as arrows and
+curved quotation marks, are only used on a stream whose character
+encoding is a Unicode one, which normally follows from the locale.
+Otherwise the ASCII equivalents are used.
 
 @item @option{-S}, @option{--strict}
 Raise an error when an unset makevar is referenced.
@@ -312,6 +352,7 @@ Some examples:
 ./makefile.scm --environment --verbosity=3 test
 ./makefile.scm --continue-on-error bad-target good-target
 ./makefile.scm --no-execution all
+./makefile.scm --jobs=8 all
 @end example
 
 @node Environment Variables
@@ -330,13 +371,32 @@ following word tokens are recognized, and have the same effect as the
 corresponding command-line options: @samp{silent}, @samp{terse},
 @samp{verbose}, @samp{builtins}, @samp{ascii}, @samp{ignore-errors},
 @samp{continue-on-error}, @samp{strict}, and @samp{no-execution}.
-Options on the command line take precedence.  Tokens of the form
-@samp{VAR=VALUE} are imported as makevars, except for @samp{SHELL}
-and @samp{MAKEFLAGS} themselves.
+So are the tokens @samp{jobs=@var{n}} and @samp{color=@var{when}},
+which have the same effect as the options @option{--jobs} and
+@option{--color}.  Options on the command line take precedence.
+
+Any other token of the form @samp{VAR=VALUE} is imported as a makevar,
+except for @samp{SHELL} and @samp{MAKEFLAGS} themselves.  It follows
+that makevars named @samp{jobs} and @samp{color} can't be set by way
+of @env{MAKEFLAGS}.
+
+@example
+MAKEFLAGS="jobs=8 color=never CFLAGS=-O2" ./makefile.scm --environment
+@end example
 
 @item SHELL
 The @env{SHELL} environment variable is always ignored and never
 imported as a makevar.
+
+@item POTATO_MAKE_SIGUSR2
+If this is set to anything but the empty string, the signal
+@code{SIGUSR2} interrupts a build as @code{SIGTERM} does.  It is meant
+for testing.  @xref{The Build Algorithm}.
+
+@item NO_COLOR
+@itemx TERM
+These are consulted to decide whether to use colors.
+@xref{Command-Line Arguments}.
 @end table
 
 All other environment variables, including those with null values,
@@ -373,11 +433,33 @@ this target is attempted.  It may be the empty list, indicating that
 there are no prerequisites.
 
 The @var{recipe}s are executed in order to create the target.
-@xref{Recipes}.  If there is no recipe at all, the rule always passes
-once its prerequisites have been built.
+@xref{Recipes}.
 
-If more than one target rule is defined for the same name, the one
-defined last is used.
+A rule that has no recipe at all only adds to the prerequisites of its
+target.  There may be any number of such rules for the same target,
+anywhere in the script, whether before or after the rule that has the
+recipes.  The recipes for the target are then found as follows.
+
+@itemize
+@item
+If another target rule for the same name has recipes, they are used.
+@item
+Otherwise, if a suffix rule applies to the target, its recipes are
+used.  @xref{Suffix Rules}.
+@item
+Otherwise, there are no recipes to run, and the target passes once its
+prerequisites have been built.
+@end itemize
+
+Only one target rule for a given name should have recipes.  If more
+than one does, a warning is printed and the recipes of the rule that
+was defined last are used.  The prerequisites of all of the rules
+still count.
+
+The prerequisites of the rule that has the recipes come first in the
+automatic variables, followed by the prerequisites that were added by
+the other rules, in the order they appear in the script.  A
+prerequisite that is listed more than once counts only once.
 @end deffn
 
 Here are some example target rules.  A recipe as a string to be
@@ -429,12 +511,20 @@ the file @file{foo.c} exists without actually testing for it.
 (: "foo.c" '() #t)
 @end example
 
-A rule with no recipe at all is shorthand for the recipe @code{#t}.
-This is used in prerequisite-only target rules:
+A rule with no recipe at all adds prerequisites to its target.  When
+nothing else provides recipes for the target, it passes once those
+prerequisites have been built, which is the usual way to name a group
+of targets:
 
 @example
-(: "all" '("foo.exe"))
-(: "all" '("foo.exe") #t)   ;; equivalent
+(: "all" '("foo.exe" "bar.exe"))
+@end example
+
+The recipe @code{#t} has the same effect, except that it counts as a
+recipe, so that no suffix rule is ever applied to the target:
+
+@example
+(: "all" '("foo.exe" "bar.exe") #t)
 @end example
 
 @node Suffix Rules
@@ -444,8 +534,23 @@ Unlike target rules, which are for one specific target and may have
 many prerequisites, suffix rules describe how to create a target from
 a single prerequisite, with the assumption that they have the same
 base name and differ only in their file name suffixes.  They are
-applied to prerequisites, and to top-level targets, that have no
-target rule of their own.
+applied to prerequisites, and to top-level targets, for which no
+target rule has recipes.
+
+A target that is built by a suffix rule can be given more
+prerequisites with a target rule that has no recipes.  Here,
+@file{foo.o} is compiled from @file{foo.c} by the suffix rule, and it
+is compiled again whenever @file{foo.h} or @file{config.h} changes.
+
+@example
+(-> ".c" ".o"
+  (~ ($ CC) ($ CFLAGS) "-c" "-o" $@@ $<))
+(: "foo.o" '("foo.h" "config.h"))
+@end example
+
+In the recipes of the suffix rule, @code{$<} is still the source of
+the suffix rule, @file{foo.c}.  @code{$^} is the source followed by
+the added prerequisites.
 
 For example, one could have a suffix rule to convert a @file{.c} file
 into a @file{.o} file.
@@ -473,9 +578,15 @@ A suffix rule applies to a target only if the corresponding source
 file exists, or can itself be made by some other rule.  So with rules
 for both @samp{.y} to @samp{.c} and @samp{.c} to @samp{.o}, the
 target @file{foo.o} can be built from a hand-written @file{foo.c}, or
-from a @file{foo.y} by way of a generated @file{foo.c}.  If several
-suffix rules apply to a target, they are tried in turn until one
-succeeds.
+from a @file{foo.y} by way of a generated @file{foo.c}.
+
+If several suffix rules apply to a target, they are tried in the order
+in which they were defined in the script, until one succeeds.  So when
+both @file{foo.c} and @file{foo.f} exist, @file{foo.o} is made by
+whichever of the @samp{.c} to @samp{.o} and @samp{.f} to @samp{.o}
+rules comes first.  The built-in suffix rules are tried after all of
+the rules of the script, so a rule in the script takes the place of
+the built-in rule for the same suffixes.
 
 Example suffix rules:
 
@@ -518,7 +629,9 @@ and the @sc{cdr} is a string or procedure as above.  The symbol
 modifies how the recipe is run.  @xref{Recipe Helpers}.
 
 When a recipe fails, the remaining recipes of the rule are not run
-and the target has failed, unless errors are being ignored.
+and the target has failed, unless errors are being ignored.  A recipe
+tagged @code{continue-on-error} is the exception: the remaining
+recipes are run, and then the target has failed.
 
 @node Recipe Helpers
 @chapter Recipe Helpers
@@ -565,8 +678,12 @@ recipe.
 
 @deffn Procedure continue-on-error-compose element @dots{}
 @deffnx Procedure ~k element @dots{}
-Like @code{~}, but with the tag @code{continue-on-error}.  After a
-failure, the rule continues with its next recipe instead of stopping.
+Like @code{~}, but with the tag @code{continue-on-error}.  If the
+command fails, the rule continues with its next recipe instead of
+stopping, but, unlike with @code{~-}, the failure is not forgotten:
+once the remaining recipes have run, the target has failed.  This is
+for running every one of a set of independent commands, such as tests,
+and still learning whether any of them failed.
 @end deffn
 
 @deffn Procedure silent-compose element @dots{}
@@ -787,11 +904,24 @@ and the @sc{cdr} is the priority level, an integer.
 The top-level targets are given on the command line.  If none are,
 the first target rule in the script is used.
 
-For each top-level target, a tree of prerequisites is created.  If a
-target has a target rule, its children are the prerequisites of that
-rule.  Otherwise, if its name ends with the target suffix of one or
-more suffix rules, its children are the files that would fulfill those
-suffix rules.  This continues until the tree is populated.
+For each top-level target, a graph of prerequisites is created.  If a
+target has a target rule with recipes, its children are the
+prerequisites of all of the target rules for that target.  Otherwise,
+if its name ends with the target suffix of one or more suffix rules,
+its children are the files that would fulfill those suffix rules,
+along with the prerequisites of any target rules for that target.
+This continues until the graph is populated.
+
+There is one node per target name.  A target that is a prerequisite of
+several other targets is shared between them, and so it is built at
+most once per run, even when several top-level targets require it.
+
+It is an error for a target to be its own prerequisite, whether
+directly or by way of other targets.  The build stops with a
+@samp{Circular dependency} error before any recipe for that top-level
+target is run.  Suffix
+rules never cause this error: a suffix rule that would lead back to a
+target that is already being considered is just not used.
 
 Then the modification times are found for all of the targets that
 exist as files.
@@ -801,15 +931,22 @@ children, and none of its children are newer than it is.  Up-to-date
 nodes pass without running their recipes.  A target with no
 prerequisites is never up to date, so its recipes are always run.
 
-In a depth-first traversal, each node is built:
+Each node is built once the nodes that it depends on have been:
 
 @itemize
 @item
-For a @strong{target rule}, all of the children must pass, in order,
-before the recipes of the rule are run.
+For a @strong{target rule}, all of the children must pass before the
+recipes of the rule are run.  They are built in the order in which
+they are listed, unless more than one job is allowed, in which case
+they are built together.
 @item
-For @strong{suffix rules}, the recipes of a rule are run as soon as
-its child passes, trying each suffix rule in turn.
+For @strong{suffix rules}, the children that are the sources of the
+rules are tried strictly in order of priority, until one passes.  That
+one is the selected source.  Then the prerequisites that were added by
+target rules, if any, must all pass.  Then the recipes of
+the suffix rule of the selected source are run.  If they fail, no
+other suffix rule is tried.  The other sources play no part in
+deciding whether the node is up to date.
 @item
 A node with no rule at all passes if it is a file that exists.
 @end itemize
@@ -821,17 +958,108 @@ If a recipe fails:
 With @option{--ignore-errors}, the failure is ignored and the build
 continues.
 @item
-With @option{--continue-on-error}, the top-level target has failed,
-and the build proceeds to the next top-level target.
+With @option{--continue-on-error}, the target has failed, and so has
+every target that requires it, up to the top-level target.  The
+traversal carries on regardless: the other prerequisites of those
+targets are still built, and then the build proceeds to the next
+top-level target.
 @item
-Otherwise, the build stops.
+Otherwise, every target that requires the failed one has failed
+without its remaining prerequisites being considered, and the build
+stops.
 @end itemize
+
+@heading Interrupting a Build
+
+When a build is interrupted by one of the signals @code{SIGHUP},
+@code{SIGINT}, @code{SIGQUIT} or @code{SIGTERM}, as when
+@kbd{Control-C} is typed, Potato Make winds it up as POSIX
+@command{make} does.
+
+@itemize
+@item
+The signal is passed on to the commands that are running, and they are
+waited for.
+@item
+The file of each target whose recipes were being run is removed, and
+its name is reported on the standard error.  Such a file is probably
+incomplete, but it would look up to date to the next build.  A file
+that the recipes hadn't yet written to is left alone, and so are
+directories.  Nothing is removed with @option{--no-execution}.
+@item
+Then the signal takes its usual course, which is to end the process.
+@end itemize
+
+A signal that was being ignored when the build began, as
+@code{SIGHUP} is under @command{nohup}, goes on being ignored.
+
+If the environment variable @env{POTATO_MAKE_SIGUSR2} is set to
+anything but the empty string, @code{SIGUSR2} interrupts a build in
+just the same way.  This is not something that POSIX @command{make}
+does.  It is there for testing how a build script copes with being
+interrupted, since some of the other signals are awkward to send from
+a script: a shell, for one, starts its background processes with
+@code{SIGINT} and @code{SIGQUIT} ignored.
+
+Don't set it on a system where @code{SIGUSR2} is spoken for.  On
+FreeBSD and on GNU/Hurd, Guile's garbage collector uses that signal
+itself, and a build is liable to hang.  GNU/Linux is fine.
+
+The commands of recipes are run by a shell, and it is that shell that
+the signal is passed on to.  A program that the shell is running at
+the time is not sent the signal by Potato Make.  It does get one when
+the signal comes from the terminal, since @kbd{Control-C} goes to
+every process in the foreground, but after, say,
+@samp{kill -TERM}, it may carry on for a while on its own.
+
+@node Parallel Builds
+@chapter Parallel Builds
+
+With the option @option{--jobs=@var{n}}, the recipes of up to @var{n}
+targets are run at the same time.  A target is still never built
+before its prerequisites are, but the prerequisites of a target are
+built together and may finish in any order.  A script that only works
+because its prerequisites happen to be built in the order they are
+listed is missing a prerequisite somewhere, and will break.
+
+The recipes of a single rule are always run one after the other.
+
+Only shell commands are run in parallel.  A recipe that is a procedure
+is called by Potato Make itself, and while it runs, nothing else is
+started and no output is shown, although commands that are already
+running carry on.  So a procedure recipe can safely change the
+variables of the script, but it should be quick.
+
+The top-level targets are built one after the other.  To build
+several things together, make them the prerequisites of one target.
+
+When a recipe fails, no more jobs are started, and the build ends once
+the jobs that are already running have finished.  With
+@option{--continue-on-error}, every target that doesn't depend on the
+failure is built.
+
+Potato Make collects the output of the commands and writes it itself,
+so that all of the output of a build comes from one place, in the
+order in which it was produced.  The output of commands that run at
+the same time is interleaved, but only in whole lines.  The standard
+output of a command is written to the current output port, and its
+standard error to the current error port.  This is so whether or not
+there is more than one job, and it means that a command never finds
+itself writing to a terminal.
+
+Parallel builds need Guile 3.0.9 or later, with threads.  Without
+them, and whenever an alternate system driver is installed
+(@pxref{Testing Build Scripts}), each command is run to completion
+before anything else is done, its output is not collected, and
+@option{--jobs} has no effect.
 
 @node Built-in Rules and Makevars
 @chapter Built-in Rules and Makevars
 
 If the @option{--builtins} option is given, the following makevars
-and suffix rules are present by default.
+and suffix rules are present by default.  The built-in suffix rules
+are tried in the order shown, after any suffix rules that the script
+defines.
 
 The built-in makevars:
 

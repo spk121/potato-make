@@ -101,7 +101,11 @@ environment variable to the macro store"
                 (val (if keyval (cdr keyval) #f)))
            (unless (or (not (string? key))
                        (string=? key "SHELL")
-                       (string=? key "MAKEFLAGS"))
+                       (string=? key "MAKEFLAGS")
+                       ;; These are options that take a value, and
+                       ;; not makevars.
+                       (string=? key "jobs")
+                       (string=? key "color"))
              (makevars-set key val 3))))
        (string-split makeflags #\space)))))
 

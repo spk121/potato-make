@@ -31,7 +31,7 @@
                install-alternate-system-driver
                               ))
 
-(define %version "1.0.1")
+(define %version "1.0.2")
 (define %registered-extension-ids '())
 (define %extension-option-spec '())
 (define %extension-help-lines '())
@@ -83,7 +83,9 @@
     (ignore-errors                       (value #f))
     (continue-on-error (single-char #\k) (value #f))
     (no-execution      (single-char #\n) (value #f))
+    (jobs              (single-char #\j) (value #t))
     (ascii             (single-char #\A) (value #f))
+    (color                               (value #t))
     (strict            (single-char #\S) (value #f))
     ))
 
@@ -109,7 +111,7 @@ ID must be unique; duplicate IDs are ignored."
   (append option-spec %extension-option-spec))
 
 (define (display-help-and-exit argv0)
-  (format #t "~A [-hvVeEbknAS] [KEY=VALUE ...] [targets ...]~%" argv0)
+  (format #t "~A [-hvVeEbknAS] [-j N] [KEY=VALUE ...] [targets ...]~%" argv0)
   (format #t "    -h, --help                     print help and exit~%")
   (format #t "    -v, --version               print version and exit~%")
   (format #t "    -V 0..3, --verbosity=0..3~%")
@@ -124,10 +126,14 @@ ID must be unique; duplicate IDs are ignored."
   (format #t "                                     ignore all errors~%")
   (format #t "    -k, --continue-on-error~%")
   (format #t "           after an error, keep building other targets~%")
+  (format #t "    -j N, --jobs=N~%")
+  (format #t "         run the recipes of up to N targets at once~%")
   (format #t "    -n, --no-execution~%")
   (format #t "         only execute rules marked as 'always execute'~%")
   (format #t "    -A, --ascii~%")
   (format #t "                       ASCII only output and no colors~%")
+  (format #t "    --color=always|never|auto~%")
+  (format #t "       use colors: by default, only on a terminal~%")
   (format #t "    -S, --strict~%")
   (format #t "                causes some behaviours to throw errors~%")
   (for-each
@@ -169,6 +175,36 @@ return them in a list."
          str))
    lst))
 
+(define (parse-jobs str)
+  "Returns the number of jobs that STR asks for.  If it isn't a
+positive integer, prints a warning and returns #f."
+  (let ((jobs (string->number str)))
+    (if (and jobs (exact-integer? jobs) (positive? jobs))
+        jobs
+        (begin
+          (format (current-error-port)
+                  "Warning: ignoring invalid number of jobs ~s.~%" str)
+          #f))))
+
+(define (parse-color str)
+  "Returns the color setting that STR asks for, as a symbol.  If it
+isn't one, prints a warning and returns #f."
+  (if (member str '("always" "never" "auto"))
+      (string->symbol str)
+      (begin
+        (format (current-error-port)
+                "Warning: ignoring invalid color setting ~s.~%" str)
+        #f)))
+
+(define (token-value tokens key)
+  "Returns the value of the last of TOKENS that has the form
+KEY=VALUE, or #f if there is none."
+  (let ((prefix (string-append key "=")))
+    (any (lambda (token)
+           (and (string-prefix? prefix token)
+                (substring token (string-length prefix))))
+         (reverse tokens))))
+
 (define* (initialize #:optional
                      (arguments #f))
   "Set up the options, rules, and makevars. If ARGUMENTS
@@ -199,7 +235,9 @@ arguments."
         (%opt-ignore-errors #f)
         (opt-continue-on-error #f)
         (%opt-no-execution #f)
+        (%opt-jobs 1)
         (%opt-ascii #f)
+        (%opt-color 'auto)
         (%opt-strict #f))
     (when (option-ref options 'help #f)
       (display-help-and-exit (car arguments)))
@@ -236,7 +274,13 @@ arguments."
             (when (member "strict" tokens)
               (set! %opt-strict #t))
             (when (member "no-execution" tokens)
-              (set! %opt-no-execution #t))))))
+              (set! %opt-no-execution #t))
+            (let ((jobs (token-value tokens "jobs")))
+              (when jobs
+                (set! %opt-jobs (or (parse-jobs jobs) %opt-jobs))))
+            (let ((color (token-value tokens "color")))
+              (when color
+                (set! %opt-color (or (parse-color color) %opt-color))))))))
 
     ;; Now the bulk of the command-line options.
     (when (option-ref options 'verbosity #f)
@@ -251,15 +295,24 @@ arguments."
       (set! opt-continue-on-error #t))
     (when (option-ref options 'no-execution #f)
       (set! %opt-no-execution #t))
+    (when (option-ref options 'jobs #f)
+      (set! %opt-jobs (or (parse-jobs (option-ref options 'jobs #f))
+                          %opt-jobs)))
     (when (option-ref options 'ascii #f)
       (set! %opt-ascii #t))
+    (when (option-ref options 'color #f)
+      (set! %opt-color (or (parse-color (option-ref options 'color #f))
+                           %opt-color)))
     (when (option-ref options 'strict #f)
       (set! %opt-strict #t))
 
     ;; Now that all the options are set, we can set up
     ;; the build environment.
     (let ((extra (option-ref options '() '())))
-      (initialize-text %opt-ascii)
+      ;; This is the moment to find out what the standard output and
+      ;; the standard error are connected to, each on its own, before
+      ;; any command is run.
+      (initialize-text %opt-ascii %opt-color 'auto)
       (initialize-makevars (parse-macros extra)
                            %opt-environment
                            %opt-elevate-environment
@@ -280,16 +333,30 @@ arguments."
                         opt-continue-on-error
                         %opt-no-execution
                         %verbosity
-                        %opt-ascii)
+                        %opt-ascii
+                        %opt-jobs)
       (set! %opt-continue-on-error opt-continue-on-error)
       (set! %initialized #t)
       %targets
       )))
 
-(define* (execute #:key (targets '()))
+(define* (execute #:key (targets '()) (exit? #t))
   "This function runs build actions.  TARGETS, if provided, is a list
 of target names to be executed.  If TARGETS is not provided, the
-targets listed on the parsed command-line are used."
+targets listed on the parsed command-line are used.
+
+When the build is over, this procedure exits, with a status of 0 if
+every target was built and of 1 otherwise, so that whatever ran the
+script learns whether the build succeeded.  If EXIT? is false, it
+returns instead: #t if every target was built, and #f otherwise."
+  (let ((passed? (execute-targets targets)))
+    (if exit?
+        (exit (if passed? 0 1))
+        passed?)))
+
+(define (execute-targets targets)
+  "Builds TARGETS, or the default targets.  Returns #t if every target
+was built, and #f otherwise."
 
   ;; First, let's figure out what targets we're building.
   (unless %initialized
@@ -310,23 +377,26 @@ targets listed on the parsed command-line are used."
   ;; Build each target in order.
   (if (null? targets)
       #t
+      ;; The targets share one table of nodes, so that what they have
+      ;; in common is built only once.
       (let loop ((target (car targets))
                  (rest (cdr targets))
-                 (all-passed? #t))
-        (if (build target)
+                 (all-passed? #t)
+                 (nodes (make-hash-table)))
+        (if (build target nodes)
             (begin
               (print "The recipe ~a~A~a finished successfully.~%"
                      (lquo) target (rquo))
               (if (null? rest)
                   all-passed?
-                  (loop (car rest) (cdr rest) all-passed?)))
+                  (loop (car rest) (cdr rest) all-passed? nodes)))
 
             ;; else, this target has failed
             (begin
               (print "The recipe for ~a~A~a has failed.~%"
                      (lquo) target (rquo))
               (if (and %opt-continue-on-error (not (null? rest)))
-                  (loop (car rest) (cdr rest) #f)
+                  (loop (car rest) (cdr rest) #f nodes)
                   #f))))))
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 

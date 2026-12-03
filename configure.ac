@@ -1,7 +1,7 @@
 dnl Process this file with autoconf to produce a configure script.
 
 AC_PREREQ([2.69])
-AC_INIT([Potato Make], [1.0.1], [https://github.com/spk121/potato-make/issues],
+AC_INIT([Potato Make], [1.0.2], [https://github.com/spk121/potato-make/issues],
         [potato-make], [https://github.com/spk121/potato-make])
 
 AC_CONFIG_AUX_DIR([build-aux])
@@ -16,7 +16,7 @@ AC_PROG_INSTALL
 AC_PROG_MKDIR_P
 
 # From guile.m4, which is shipped with the Guile development files.
-GUILE_PKG([3.0 2.2])
+GUILE_PKG([3.0])
 GUILE_PROGS
 
 AC_ARG_ENABLE([guild],

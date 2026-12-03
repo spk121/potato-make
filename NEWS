@@ -1,5 +1,104 @@
 Potato Make NEWS -- history of user-visible changes.
 
+Version 1.0.2
+=============
+
+* New features
+
+  - Parallel builds.  With the new option -j N, or --jobs=N, the
+    recipes of up to N targets are run at the same time.  The
+    prerequisites of a target may then be built in any order.  Recipes
+    that are procedures are still run one at a time.  This needs Guile
+    3.0.9 or later.
+  - Potato Make now collects the output of the commands it runs and
+    writes it itself: standard output to the current output port and
+    standard error to the current error port, a line at a time.  A
+    command no longer writes directly to the terminal.
+  - Colors are only used in messages that go to a terminal, and
+    characters outside of ASCII are only used where the encoding is a
+    Unicode one.  This is worked out when the script is initialized,
+    separately for the standard output and the standard error.  The
+    environment variable NO_COLOR is honored.  The new option
+    --color=always|never|auto overrides it.  Colors and such
+    characters used to appear in all output, unless --ascii was given.
+  - Interrupting a build with Control-C, or with SIGHUP, SIGQUIT or
+    SIGTERM, now stops the commands that are running and removes the
+    files of the targets that were being built, which are probably
+    incomplete, as POSIX make does.  The signals used to end Potato
+    Make at once, leaving the commands running.  For the sake of
+    testing, SIGUSR2 interrupts a build in the same way if the
+    environment variable POTATO_MAKE_SIGUSR2 is set.
+  - The MAKEFLAGS environment variable may hold the tokens jobs=N and
+    color=WHEN, which act like the options --jobs and --color.  As
+    with its other tokens, such as ascii, the command line takes
+    precedence.
+
+* Build system and distribution
+
+  - GNU Guile 3.0 is required.  Guile 2.2 is no longer supported.
+  - There is a Dockerfile for a container image that has Guile 3.0 and
+    Potato Make installed.  The image is published for each release at
+    ghcr.io/spk121/potato-make.
+  - The release tarball, with its checksum and signature, is built and
+    attached to the GitHub release by a workflow.
+
+* Changes: scripts
+
+  - The execute procedure now exits when the build is over, with
+    status 0 if every target was built and status 1 otherwise.  So a
+    script that ends with (execute) reports a failed build to whatever
+    ran it.  It used to return #t or #f, and such a script exited with
+    status 0 even when the build had failed.
+  - To have execute return #t or #f as before, in a script that has
+    more to do after the build, call it as (execute #:exit? #f).
+
+* Changes: rules
+
+  - A target rule that has no recipes now only adds prerequisites to
+    its target, as in POSIX make.  There may be several rules for the
+    same target, and their prerequisites are combined.  Only one of
+    them should have recipes.
+  - This is how to give more prerequisites to a target that is built
+    by a suffix rule.  After (-> ".c" ".o" ...), the rule
+    (: "foo.o" '("foo.h")) makes "foo.o" depend on "foo.h" as well as
+    on "foo.c".
+  - A target that has rules but no recipes, such as (: "all" '("foo")),
+    still passes once its prerequisites are built, unless a suffix
+    rule applies to it.  To rule that out, give it the recipe #t.
+  - When several suffix rules apply to a target, they are tried in
+    the order in which they were defined, as in POSIX make.  They used
+    to be tried in reverse order.  The built-in suffix rules are tried
+    after the rules of the script.
+  - The suffix rule used for a target no longer depends on what else
+    was built earlier in the run.  A source of lower priority that
+    some other target had required could be used in place of the one
+    with priority.
+  - A target built by a suffix rule is no longer rebuilt because the
+    source of a different suffix rule, one that isn't being used, is
+    newer than it is.
+  - When two target rules for the same target both have recipes, a
+    warning is printed.  The later rule's recipes are used, as before,
+    but now the prerequisites of both rules count.
+
+* Bug fixes: rules
+
+  - A prerequisite that is shared by several targets is built only
+    once per run.  It used to be built once for each target that
+    required it, which also left the first of those targets out of
+    date, so that a second run was needed to finish the build.
+  - A target that depends on itself, directly or indirectly, is
+    reported as a "Circular dependency" error that names the targets
+    involved, instead of a "Stack overflow" error.
+  - There is no longer a limit of 30 on the depth of a chain of
+    prerequisites.
+  - With --continue-on-error, the build keeps going within a
+    top-level target: after a prerequisite fails, the other
+    prerequisites of the same target are still built.  The option
+    used to have an effect only between top-level targets.
+  - A failed recipe made with ~k still lets the remaining recipes of
+    its rule run, but the target has now failed.  ~k used to behave
+    exactly like ~-, which ignores the failure.
+
 Version 1.0.1
 =============
 

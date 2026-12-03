@@ -101,6 +101,9 @@ EXTRA_DIST = \
   README \
   INSTALL \
   pre-inst-env.in \
+  Dockerfile \
+  .dockerignore \
+  tools/test-docker-image \
   tests/common.scm \
   $(TESTS) \
   examples/hello.scm \

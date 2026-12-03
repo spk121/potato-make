@@ -101,7 +101,7 @@
                 (initialize '("test"))
                 (reset-commands!)
                 (: "all" '() "run me")
-                (execute))))
+                (execute #:exit? #f))))
       (and (equal? (commands) '("run me"))    ; --no-execution was reset
            (string-contains out "run me")     ; verbosity was reset
            (string-null? ($ FOO))             ; makevars were reset
@@ -118,7 +118,7 @@ what was printed."
               (initialize (cons "test" args))
               (reset-commands!)
               (: "all" '() "run me")
-              (execute))))
+              (execute #:exit? #f))))
     (unsetenv "MAKEFLAGS")
     out))
 
@@ -157,13 +157,114 @@ what was printed."
     (output-with-makeflags "silent FOO=BAR" "-e")
     ($ FOO)))
 
+(define (jobs-setting)
+  (@@ (potato rules) %jobs))
+
+(define escape (string #\escape))
+
+(test-equal "MAKEFLAGS 'jobs=N' is honored."
+  4
+  (begin
+    (output-with-makeflags "silent jobs=4" "-e")
+    (jobs-setting)))
+
+(test-equal "The command line overrides the jobs from MAKEFLAGS."
+  2
+  (begin
+    (output-with-makeflags "silent jobs=4" "-e" "--jobs=2")
+    (jobs-setting)))
+
+(test-equal "MAKEFLAGS 'jobs=N' is ignored unless the environment is enabled."
+  1
+  (begin
+    (output-with-makeflags "jobs=4" "--verbosity=0")
+    (jobs-setting)))
+
+(test-equal "An invalid 'jobs=N' in MAKEFLAGS is ignored, with a warning."
+  '(1 #t)
+  (let ((warning (with-error-to-string
+                   (lambda ()
+                     (output-with-makeflags "silent jobs=many" "-e")))))
+    (list (jobs-setting)
+          (and (string-contains warning "Warning") #t))))
+
+(test-assert "MAKEFLAGS 'color=always' is honored."
+  (string-contains (output-with-makeflags "color=always" "-e") escape))
+
+(test-assert "The command line overrides the color from MAKEFLAGS."
+  (not (string-contains
+        (output-with-makeflags "color=always" "-e" "--color=never")
+        escape)))
+
+(test-assert "An invalid 'color=' in MAKEFLAGS is ignored, with a warning."
+  (string-contains
+   (with-error-to-string
+     (lambda ()
+       (output-with-makeflags "silent color=mauve" "-e")))
+   "Warning"))
+
+(test-assert "MAKEFLAGS 'ascii' is honored, and overrides 'color=always'."
+  (let ((out (output-with-makeflags "ascii color=always" "-e")))
+    (and (not (string-null? out))
+         (string-every (lambda (c)
+                         (or (char=? c #\newline)
+                             (and (char>=? c #\space) (char<? c #\delete))))
+                       out))))
+
+(test-equal "The 'jobs=' and 'color=' of MAKEFLAGS are not makevars."
+  '("" "" "BAR")
+  (begin
+    (output-with-makeflags "silent jobs=3 color=never FOO=BAR" "-e")
+    (list ($ jobs) ($ color) ($ FOO))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; execute
+
+(test-equal "execute exits with status 0 when the build succeeds."
+  0
+  (call-catching-exit
+   (lambda ()
+     (initialize quiet)
+     (: "all" '() #t)
+     (execute))))
+
+(test-equal "execute exits with status 1 when the build fails."
+  1
+  (call-catching-exit
+   (lambda ()
+     (initialize quiet)
+     (: "all" '() #f)
+     (execute))))
+
+(test-equal "execute exits with status 1 if any target failed, even with -k."
+  1
+  (call-catching-exit
+   (lambda ()
+     (initialize '("test" "--verbosity=0" "-k" "bad" "good"))
+     (: "bad" '() #f)
+     (: "good" '() #t)
+     (execute))))
+
+(test-equal "execute #:exit? #f returns instead of exiting."
+  '(#f #t #f)
+  (list (call-catching-exit
+         (lambda ()
+           (initialize quiet)
+           (: "all" '() #t)
+           (execute #:exit? #f)))
+        (begin
+          (initialize quiet)
+          (: "all" '() #t)
+          (execute #:exit? #f))
+        (begin
+          (initialize quiet)
+          (: "all" '() #f)
+          (execute #:exit? #f))))
 
 (test-assert "execute with no rules and no targets succeeds."
   (begin
     (initialize quiet)
-    (execute)))
+    (execute #:exit? #f)))
 
 (test-equal "execute builds the first rule by default."
   '(first)
@@ -171,7 +272,7 @@ what was printed."
     (initialize quiet)
     (: "first" '() (lambda () (set! seen (cons 'first seen))))
     (: "second" '() (lambda () (set! seen (cons 'second seen))))
-    (execute)
+    (execute #:exit? #f)
     seen))
 
 (test-equal "execute builds the targets from the command line, in order."
@@ -180,7 +281,7 @@ what was printed."
     (initialize '("test" "--verbosity=0" "second" "first"))
     (: "first" '() (lambda () (set! seen (cons 'first seen))))
     (: "second" '() (lambda () (set! seen (cons 'second seen))))
-    (execute)
+    (execute #:exit? #f)
     (reverse seen)))
 
 (test-equal "execute #:targets overrides the command line."
@@ -189,7 +290,7 @@ what was printed."
     (initialize '("test" "--verbosity=0" "first"))
     (: "first" '() (lambda () (set! seen (cons 'first seen))))
     (: "second" '() (lambda () (set! seen (cons 'second seen))))
-    (execute #:targets '("second"))
+    (execute #:exit? #f #:targets '("second"))
     seen))
 
 (test-equal "execute stops at the first failed target."
@@ -198,7 +299,7 @@ what was printed."
     (initialize '("test" "--verbosity=0" "bad" "good"))
     (: "bad" '() (lambda () (set! seen (cons 'bad seen)) #f))
     (: "good" '() (lambda () (set! seen (cons 'good seen)) #t))
-    (let ((result (execute)))
+    (let ((result (execute #:exit? #f)))
       (list result (reverse seen)))))
 
 (test-equal "execute -k carries on after a failed target, but reports failure."
@@ -207,21 +308,21 @@ what was printed."
     (initialize '("test" "--verbosity=0" "-k" "bad" "good"))
     (: "bad" '() (lambda () (set! seen (cons 'bad seen)) #f))
     (: "good" '() (lambda () (set! seen (cons 'good seen)) #t))
-    (let ((result (execute)))
+    (let ((result (execute #:exit? #f)))
       (list result (reverse seen)))))
 
 (test-assert "execute fails for a target that has no rule and no file."
   (begin
     (initialize quiet)
     (: "all" '() #t)
-    (not (execute #:targets '("no-such-target-or-file")))))
+    (not (execute #:exit? #f #:targets '("no-such-target-or-file")))))
 
 (test-assert "A later rule for the same target replaces an earlier one."
   (begin
     (initialize quiet)
     (: "all" '() #f)
     (: "all" '() #t)
-    (execute #:targets '("all"))))
+    (execute #:exit? #f #:targets '("all"))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Extensions
