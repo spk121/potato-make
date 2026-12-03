@@ -179,16 +179,26 @@ installs it as the system driver.  Returns the old system driver."
 (define %target-rules '())
 
 (define* (target-rule name #:optional (prerequisites '()) #:rest recipes)
-  "Register a new target rule"
+  "Register a new target rule.  If there are no RECIPES, the rule just
+adds PREREQUISITES to the prerequisites of the target NAME."
 
   (when (>= %verbosity 3)
     (if (null? prerequisites)
         (format #t "Target rule: ~a~A~a~%~!" (lquo) name (rquo))
         (format #t "Target rule: ~a~A~a ~A ~A~%~!" (lquo) name (rquo) (left-arrow) prerequisites)))
 
-  ;; Empty recipes is shorthand for a recipe that always passes.
-  (when (null? recipes)
-    (set! recipes (list #t)))
+  ;; A rule with no recipes only adds to the prerequisites of its
+  ;; target.  The recipes come from another target rule for the same
+  ;; target, or from a suffix rule.  Only one target rule for a given
+  ;; target should have recipes.
+  (when (and (not (null? recipes))
+             (any (lambda (rule)
+                    (and (string=? name (target-rule-get-name rule))
+                         (not (null? (target-rule-get-recipes rule)))))
+                  %target-rules))
+    (format (current-error-port)
+            "Warning: overriding the recipes of target ~s with those of a later rule.~%"
+            name))
 
   ;; If any recipes are raw strings, we need to make them into
   ;; (cons 'default string)
@@ -292,7 +302,15 @@ installs it as the system driver.  Returns the old system driver."
   (rule-type     node-get-rule-type node-set-rule-type!)
   ;; A list of rules
   (rules     node-get-rules node-set-rules!)
+  ;; A list of nodes.  For a 'target node, these are its
+  ;; prerequisites, all of which must pass.  For a 'suffix node, there
+  ;; is one child per rule, the source of that rule, and just one of
+  ;; them must pass.
   (children  node-get-children node-set-children!)
+  ;; A list of nodes.  For a 'suffix node, these are the prerequisites
+  ;; that were added by target rules that have no recipes.  All of
+  ;; them must pass.  Otherwise, this is empty.
+  (extras    node-get-extras node-set-extras!)
   )
 
 (define (using-target-rule? node)
@@ -360,6 +378,23 @@ installs it as the system driver.  Returns the old system driver."
   (let ((children (node-get-children node)))
     (every failed? children)))
 
+(define (prerequisites-complete? nodes)
+  "True if there is nothing more to do for NODES, a list of
+prerequisites all of which must pass."
+  (if %continue-on-error?
+      ;; Keep going after a failure: every prerequisite gets its turn,
+      ;; so that as much as possible is built, even though the node
+      ;; that requires them is bound to fail.
+      (not (any undetermined? nodes))
+      (or (every passed? nodes)
+          (any failed? nodes))))
+
+(define (suffix-sources-complete? node)
+  "True if there is nothing more to do for the sources of the suffix
+rules of this node: one has passed, or they have all failed."
+  (or (every-child-has-failed? node)
+      (any-child-has-passed? node)))
+
 (define (children-complete? node)
   "True if there is nothing more to do for the children of this node,
 so that the node itself can be decided."
@@ -367,16 +402,14 @@ so that the node itself can be decided."
    ((leaf-node? node)
     #t)
    ((eqv? 'target (node-get-rule-type node))
-    (if %continue-on-error?
-        ;; Keep going after a failure: every prerequisite gets its
-        ;; turn, so that as much as possible is built, even though
-        ;; this node is bound to fail.
-        (not (any undetermined? (node-get-children node)))
-        (or (every-child-has-passed? node)
-            (any-child-has-failed? node))))
+    (prerequisites-complete? (node-get-children node)))
    ((eqv? 'suffix (node-get-rule-type node))
-    (or (every-child-has-failed? node)
-        (any-child-has-passed? node)))
+    (and (suffix-sources-complete? node)
+         (or (prerequisites-complete? (node-get-extras node))
+             ;; Without a usable source, the node has failed, and the
+             ;; extra prerequisites only matter if we're to keep going.
+             (and (not %continue-on-error?)
+                  (every-child-has-failed? node)))))
    (else
     #f)))
 
@@ -387,22 +420,22 @@ so that the node itself can be decided."
    ((eq? 'target (node-get-rule-type node))
     (every-child-has-passed? node))
    ((eq? 'suffix (node-get-rule-type node))
-    (any-child-has-passed? node))
+    (and (any-child-has-passed? node)
+         (every passed? (node-get-extras node))))
    (else
     #f)))
 
+(define (first-undetermined nodes)
+  (find undetermined? nodes))
+
 (define (get-next-child node)
-  "Return the first child node that is not yet PASS or FAIL"
-  (let ((children (node-get-children node)))
-    (cond
-     ((null? children)
-      #f)
-     (else
-       (any (lambda (child)
-              (if (eqv? (node-get-status child) 'undetermined)
-                  child
-                  #f))
-            children)))))
+  "Return the next child node to visit: one that is not yet PASS or
+FAIL.  For a suffix node, the sources of the suffix rules come before
+the extra prerequisites."
+  (if (and (eq? 'suffix (node-get-rule-type node))
+           (suffix-sources-complete? node))
+      (first-undetermined (node-get-extras node))
+      (first-undetermined (node-get-children node))))
 
 (define (has-children? node)
   (if (null? (node-get-children node))
@@ -414,7 +447,8 @@ so that the node itself can be decided."
 - it has an mtime
 - all its children have mtimes
 - its mtime is older than the mtime of its children"
-  (let ((children (node-get-children node))
+  (let ((children (append (node-get-children node)
+                          (node-get-extras node)))
         (parent-mtime (node-get-mtime node)))
     (if (or (null? children) (not (integer? parent-mtime)))
         ;; Targets without children are always rebuilt.
@@ -461,30 +495,28 @@ DEPTH levels below the top-level target."
 (define $$^ (lambda () prerequisites))
 (define $^  (lambda () (string-append-with-spaces prerequisites)))
 
+(define (newer-than-node node names)
+  "Returns those of NAMES, a list of prerequisites of NODE, that are
+newer than it is."
+  ;; If this node doesn't have a real file attached, then all
+  ;; prerequistes are "newer".
+  (if (not (node-get-mtime node))
+      names
+      ;; Prerequisites that have no mtime or a higher mtime are
+      ;; "newer".
+      (filter
+       (lambda (name)
+         (or (not (file-exists? name))
+             (and (regular-file? name)
+                  (> (compute-mtime name) (node-get-mtime node)))))
+       names)))
+
 (define (target-rule-prep-automatic-variables node rule)
   (set! target-name (node-get-name node))
   (set! target-basename (basename target-name))
   (set! prerequisites (target-rule-get-prerequisites rule))
   (set! primary-prerequisite (if (null? prerequisites) "" (car prerequisites)))
-  (set! newer-prerequisites
-    ;; If this node doesn't have a real file attached, then all
-    ;; prerequistes are "newer".
-    (if (not (node-get-mtime node))
-        prerequisites
-        ;; Prerequisites that have no mtime or a higher mtime are
-        ;; "newer".
-        (filter-map
-         (lambda (name)
-           (cond
-            ((and (file-exists? name)
-                  (regular-file? name)
-                  (> (compute-mtime name) (node-get-mtime node)))
-             name)
-            ((not (file-exists? name))
-             name)
-            (else
-             #f)))
-         prerequisites))))
+  (set! newer-prerequisites (newer-than-node node prerequisites)))
 
 (define (suffix-rule-prep-automatic-variables node rule)
   (set! target-name (node-get-name node))
@@ -495,21 +527,13 @@ DEPTH levels below the top-level target."
     (string-drop-right target-name
                        (string-length (suffix-rule-get-target rule))))
   (set! primary-prerequisite (string-append target-basename (suffix-rule-get-source rule)))
-  (set! prerequisites (list primary-prerequisite))
-  (set! newer-prerequisites
-    ;; If this node doesn't have a real file attached, then the
-    ;; prerequisite is newer.
-    (if (not (node-get-mtime node))
-        (list primary-prerequisite)
-        ;; Prerequisites that have no mtime or a higher mtime are
-        ;; "newer".
-        (cond
-         ((and (file-exists?  primary-prerequisite)
-               (regular-file? primary-prerequisite)
-               (> (compute-mtime primary-prerequisite) (node-get-mtime node)))
-          (list primary-prerequisite))
-         (else
-          '())))))
+  ;; The source of the suffix rule comes first, and then any
+  ;; prerequisites added by target rules that have no recipes.
+  (set! prerequisites
+    (cons primary-prerequisite
+          (delete primary-prerequisite
+                  (map node-get-name (node-get-extras node)))))
+  (set! newer-prerequisites (newer-than-node node prerequisites)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; MIXED METHODS
@@ -857,6 +881,7 @@ list of names of the targets that led to this one, innermost first."
   (let ((node (make-node name 'undetermined))
         (path (cons name path)))
     (node-set-children! node '())
+    (node-set-extras! node '())
     (node-set-rules! node '())
     (node-set-rule-type! node 'default)
 
@@ -868,87 +893,111 @@ list of names of the targets that led to this one, innermost first."
         (no-read-access-to-file "create-node" name))
       (node-set-mtime! node (compute-mtime name)))
 
-    ;; Search for matching target rule.
-    (when (not (null? %target-rules))
-      (let loop ((rule (car %target-rules))
-                 (rest (cdr %target-rules)))
-
-        ;; N.B: here we assume target rule names and
-        ;; predicates are exclusively strings.
-        (if (string=? name (target-rule-get-name rule))
-            (begin
-              ;; OK we have a matching rule
-              (node-set-rules! node (list rule))
+    ;; Search for matching target rules.  There may be several: at
+    ;; most one that has recipes, and any number that only add
+    ;; prerequisites.
+    ;; N.B: here we assume target rule names are exclusively strings.
+    (let* ((has-recipes? (lambda (rule)
+                           (not (null? (target-rule-get-recipes rule)))))
+           ;; In the order they appear in the script.
+           (target-rules (filter (lambda (rule)
+                                   (string=? name (target-rule-get-name rule)))
+                                 (reverse %target-rules)))
+           (recipe-rules (filter has-recipes? target-rules))
+           ;; If more than one rule has recipes, the last one wins.
+           (recipe-rule (if (null? recipe-rules) #f (last recipe-rules)))
+           ;; The prerequisites of the rule that has the recipes come
+           ;; first, so that the primary prerequisite is one of its
+           ;; own.  The rest are in script order.
+           (prereqs (delete-duplicates
+                     (append (if recipe-rule
+                                 (target-rule-get-prerequisites recipe-rule)
+                                 '())
+                             (append-map target-rule-get-prerequisites
+                                         target-rules))))
+           ;; Oooh, recursion!
+           (create-prerequisites
+            (lambda ()
+              (map (lambda (prereq)
+                     (create-node prereq nodes '() path))
+                   prereqs)))
+           (set-target-rule!
+            (lambda (recipes)
+              ;; The node gets a rule of its own, which has all of the
+              ;; prerequisites.
+              (node-set-rules! node (list (make-target-rule name prereqs
+                                                            recipes 1)))
               (node-set-rule-type! node 'target)
-              ;; For target-rules, the prerequisites comes from the
-              ;; rule itself.
+              (node-set-children! node (create-prerequisites)))))
 
-              ;; Oooh, recursion!
-              (node-set-children! node
-                                  (map (lambda (prereq)
-                                         (create-node prereq nodes '() path))
-                                       (target-rule-get-prerequisites rule))))
-            ;; else
-            (if (not (null? rest))
-                (loop (car rest) (cdr rest))
-                ;; else, no matching rule found
-                (node-set-rules! node '())))))
+      (when recipe-rule
+        (set-target-rule! (target-rule-get-recipes recipe-rule)))
 
-    ;; If no rule found so far, search for suffix rules.
-    (when (null? (node-get-rules node))
-      (for-each
-       (lambda (rule)
-         (let ((targ (suffix-rule-get-target rule)))
-           ;; A given suffix rule is used only once in a chain of
-           ;; suffix rules.  Otherwise a rule with an empty target
-           ;; suffix, which matches every name, would recurse forever.
-           (when (and (string-suffix? targ name)
-                      (not (memq rule suffix-chain))
-                      ;; Nor may a suffix rule lead back to a target
-                      ;; that is still under construction, such as
-                      ;; when there are both ".a" -> ".b" and ".b" ->
-                      ;; ".a" rules.  Such a rule just doesn't apply.
-                      (not (eq? 'in-progress
-                                (hash-ref nodes
-                                          (string-append
-                                           (string-drop-right
-                                            name (string-length targ))
-                                           (suffix-rule-get-source rule))))))
-             ;; For suffix rules, there will be exactly one child per
-             ;; rule and the name of the child is constructed from a
-             ;; suffix and the parent's name.
-             (let* ((src (suffix-rule-get-source rule))
-                    (targ-len (string-length targ))
-                    (prereq
-                     (string-append
-                      (string-drop-right name targ-len)
-                      src))
-                    ;; Note the recursion here.
-                    (child (create-node prereq nodes
-                                        (cons rule suffix-chain)
-                                        path)))
-               ;; A suffix rule only applies if its source exists or
-               ;; can be made.  This is what lets a hand-written
-               ;; "foo.c" be used when there is also a ".y" -> ".c"
-               ;; rule, but no "foo.y".
-               (unless (unbuildable? child)
-                 (node-set-rules! node (cons rule (node-get-rules node)))
-                 (node-set-rule-type! node 'suffix)
-                 (node-set-children! node
-                                     (cons child
-                                           (node-get-children node))))))))
-       %suffix-rules)
+      ;; If no recipes found so far, search for suffix rules.
+      (unless recipe-rule
+        (for-each
+         (lambda (rule)
+           (let ((targ (suffix-rule-get-target rule)))
+             ;; A given suffix rule is used only once in a chain of
+             ;; suffix rules.  Otherwise a rule with an empty target
+             ;; suffix, which matches every name, would recurse forever.
+             (when (and (string-suffix? targ name)
+                        (not (memq rule suffix-chain))
+                        ;; Nor may a suffix rule lead back to a target
+                        ;; that is still under construction, such as
+                        ;; when there are both ".a" -> ".b" and ".b" ->
+                        ;; ".a" rules.  Such a rule just doesn't apply.
+                        (not (eq? 'in-progress
+                                  (hash-ref nodes
+                                            (string-append
+                                             (string-drop-right
+                                              name (string-length targ))
+                                             (suffix-rule-get-source rule))))))
+               ;; For suffix rules, there will be exactly one child per
+               ;; rule and the name of the child is constructed from a
+               ;; suffix and the parent's name.
+               (let* ((src (suffix-rule-get-source rule))
+                      (targ-len (string-length targ))
+                      (prereq
+                       (string-append
+                        (string-drop-right name targ-len)
+                        src))
+                      ;; Note the recursion here.
+                      (child (create-node prereq nodes
+                                          (cons rule suffix-chain)
+                                          path)))
+                 ;; A suffix rule only applies if its source exists or
+                 ;; can be made.  This is what lets a hand-written
+                 ;; "foo.c" be used when there is also a ".y" -> ".c"
+                 ;; rule, but no "foo.y".
+                 (unless (unbuildable? child)
+                   (node-set-rules! node (cons rule (node-get-rules node)))
+                   (node-set-rule-type! node 'suffix)
+                   (node-set-children! node
+                                       (cons child
+                                             (node-get-children node))))))))
+         %suffix-rules)
 
-      ;; The matching suffix rules were accumulated in reverse order.
-      ;; FIXME: First matching rule has highest priority? Or is last better?
-      (node-set-rules! node (reverse (node-get-rules node)))
-      (node-set-children! node (reverse (node-get-children node))))
+        ;; The matching suffix rules were accumulated in reverse order.
+        ;; FIXME: First matching rule has highest priority? Or is last better?
+        (node-set-rules! node (reverse (node-get-rules node)))
+        (node-set-children! node (reverse (node-get-children node)))
 
-    ;;(format #t "matching suffix rules ~S~%~!" (node-get-rules node))
-    ;;(format #t "matching children rules ~S~%~!" (node-get-children node))
+        (cond
+         ((using-suffix-rules? node)
+          ;; The recipes come from a suffix rule, and the target rules,
+          ;; if any, add to its prerequisites.
+          (node-set-extras! node (create-prerequisites)))
+         ((not (null? target-rules))
+          ;; There are no recipes anywhere.  The target passes as soon
+          ;; as its prerequisites have.
+          (set-target-rule! (list (cons 'default #t))))))
 
-    ;; And node is ready to go
-    node))
+      ;;(format #t "matching suffix rules ~S~%~!" (node-get-rules node))
+      ;;(format #t "matching children rules ~S~%~!" (node-get-children node))
+
+      ;; And node is ready to go
+      node)))
 
 (define* (build root #:optional (nodes (make-hash-table)))
   "Constructs the graph of <node> for the target ROOT, and executes

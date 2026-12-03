@@ -3,6 +3,23 @@ Potato Make NEWS -- history of user-visible changes.
 Version 1.0.2
 =============
 
+* Changes: rules
+
+  - A target rule that has no recipes now only adds prerequisites to
+    its target, as in POSIX make.  There may be several rules for the
+    same target, and their prerequisites are combined.  Only one of
+    them should have recipes.
+  - This is how to give more prerequisites to a target that is built
+    by a suffix rule.  After (-> ".c" ".o" ...), the rule
+    (: "foo.o" '("foo.h")) makes "foo.o" depend on "foo.h" as well as
+    on "foo.c".
+  - A target that has rules but no recipes, such as (: "all" '("foo")),
+    still passes once its prerequisites are built, unless a suffix
+    rule applies to it.  To rule that out, give it the recipe #t.
+  - When two target rules for the same target both have recipes, a
+    warning is printed.  The later rule's recipes are used, as before,
+    but now the prerequisites of both rules count.
+
 * Bug fixes: rules
 
   - A prerequisite that is shared by several targets is built only

@@ -377,11 +377,33 @@ this target is attempted.  It may be the empty list, indicating that
 there are no prerequisites.
 
 The @var{recipe}s are executed in order to create the target.
-@xref{Recipes}.  If there is no recipe at all, the rule always passes
-once its prerequisites have been built.
+@xref{Recipes}.
 
-If more than one target rule is defined for the same name, the one
-defined last is used.
+A rule that has no recipe at all only adds to the prerequisites of its
+target.  There may be any number of such rules for the same target,
+anywhere in the script, whether before or after the rule that has the
+recipes.  The recipes for the target are then found as follows.
+
+@itemize
+@item
+If another target rule for the same name has recipes, they are used.
+@item
+Otherwise, if a suffix rule applies to the target, its recipes are
+used.  @xref{Suffix Rules}.
+@item
+Otherwise, there are no recipes to run, and the target passes once its
+prerequisites have been built.
+@end itemize
+
+Only one target rule for a given name should have recipes.  If more
+than one does, a warning is printed and the recipes of the rule that
+was defined last are used.  The prerequisites of all of the rules
+still count.
+
+The prerequisites of the rule that has the recipes come first in the
+automatic variables, followed by the prerequisites that were added by
+the other rules, in the order they appear in the script.  A
+prerequisite that is listed more than once counts only once.
 @end deffn
 
 Here are some example target rules.  A recipe as a string to be
@@ -433,12 +455,20 @@ the file @file{foo.c} exists without actually testing for it.
 (: "foo.c" '() #t)
 @end example
 
-A rule with no recipe at all is shorthand for the recipe @code{#t}.
-This is used in prerequisite-only target rules:
+A rule with no recipe at all adds prerequisites to its target.  When
+nothing else provides recipes for the target, it passes once those
+prerequisites have been built, which is the usual way to name a group
+of targets:
 
 @example
-(: "all" '("foo.exe"))
-(: "all" '("foo.exe") #t)   ;; equivalent
+(: "all" '("foo.exe" "bar.exe"))
+@end example
+
+The recipe @code{#t} has the same effect, except that it counts as a
+recipe, so that no suffix rule is ever applied to the target:
+
+@example
+(: "all" '("foo.exe" "bar.exe") #t)
 @end example
 
 @node Suffix Rules
@@ -448,8 +478,23 @@ Unlike target rules, which are for one specific target and may have
 many prerequisites, suffix rules describe how to create a target from
 a single prerequisite, with the assumption that they have the same
 base name and differ only in their file name suffixes.  They are
-applied to prerequisites, and to top-level targets, that have no
-target rule of their own.
+applied to prerequisites, and to top-level targets, for which no
+target rule has recipes.
+
+A target that is built by a suffix rule can be given more
+prerequisites with a target rule that has no recipes.  Here,
+@file{foo.o} is compiled from @file{foo.c} by the suffix rule, and it
+is compiled again whenever @file{foo.h} or @file{config.h} changes.
+
+@example
+(-> ".c" ".o"
+  (~ ($ CC) ($ CFLAGS) "-c" "-o" $@@ $<))
+(: "foo.o" '("foo.h" "config.h"))
+@end example
+
+In the recipes of the suffix rule, @code{$<} is still the source of
+the suffix rule, @file{foo.c}.  @code{$^} is the source followed by
+the added prerequisites.
 
 For example, one could have a suffix rule to convert a @file{.c} file
 into a @file{.o} file.
@@ -798,10 +843,12 @@ The top-level targets are given on the command line.  If none are,
 the first target rule in the script is used.
 
 For each top-level target, a graph of prerequisites is created.  If a
-target has a target rule, its children are the prerequisites of that
-rule.  Otherwise, if its name ends with the target suffix of one or
-more suffix rules, its children are the files that would fulfill those
-suffix rules.  This continues until the graph is populated.
+target has a target rule with recipes, its children are the
+prerequisites of all of the target rules for that target.  Otherwise,
+if its name ends with the target suffix of one or more suffix rules,
+its children are the files that would fulfill those suffix rules,
+along with the prerequisites of any target rules for that target.
+This continues until the graph is populated.
 
 There is one node per target name.  A target that is a prerequisite of
 several other targets is shared between them, and so it is built at
@@ -829,8 +876,10 @@ In a depth-first traversal, each node is built:
 For a @strong{target rule}, all of the children must pass, in order,
 before the recipes of the rule are run.
 @item
-For @strong{suffix rules}, the recipes of a rule are run as soon as
-its child passes, trying each suffix rule in turn.
+For @strong{suffix rules}, the children that are the sources of the
+rules are tried in turn, until one passes.  Then the prerequisites
+that were added by target rules, if any, must all pass, in order.
+Then the recipes of the suffix rule whose source passed are run.
 @item
 A node with no rule at all passes if it is a file that exists.
 @end itemize

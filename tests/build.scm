@@ -514,6 +514,205 @@ if it doesn't raise one."
      (list result (commands)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Target rules that have no recipes
+
+(test-equal "A rule with no recipes adds prerequisites to a suffix rule."
+  '(#t ("compile foo.c"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (touch "foo.o" mid)
+   (touch "foo.h" new)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "compile" $<))
+   (: "foo.o" '("foo.h"))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "The added prerequisites may come before the suffix rule."
+  '(#t ("compile foo.c"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (touch "foo.o" mid)
+   (touch "foo.h" new)
+   (initialize quiet)
+   (: "foo.o" '("foo.h"))
+   (-> ".c" ".o" (~ "compile" $<))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "A suffix target newer than its added prerequisites is up to date."
+  '(#t ())
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (touch "foo.h" mid)
+   (touch "foo.o" new)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "compile" $<))
+   (: "foo.o" '("foo.h"))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "Added prerequisites are built after the suffix source."
+  '(#t ("generate foo.c" "generate foo.h" "compile foo.c"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.y" old)
+   (touch "foo.h.in" old)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "compile" $<))
+   (-> ".y" ".c" (~ "generate" $@))
+   (: "foo.o" '("foo.h"))
+   (: "foo.h" '("foo.h.in") (~ "generate" $@))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "A missing added prerequisite fails a suffix target."
+  '(#f ())
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "compile" $<))
+   (: "foo.o" '("foo.h"))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "With -k, the added prerequisites are built though the source failed."
+  '(#f ("generate foo.c" "generate foo.h"))
+  (in-temp-dir
+   (reset-commands!)
+   (install-alternate-system-driver
+    (lambda (cmd)
+      (stub-system-pass cmd)
+      (if (string=? cmd "generate foo.c") 1 0)))
+   (touch "foo.y" old)
+   (initialize '("test" "--verbosity=0" "--continue-on-error"))
+   (-> ".c" ".o" (~ "compile" $<))
+   (-> ".y" ".c" (~ "generate" $@))
+   (: "foo.o" '("foo.h"))
+   (: "foo.h" '() (~ "generate" $@))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "Automatic variables of a suffix rule with added prerequisites."
+  '(#t ("foo.o|foo|foo.c|foo.c foo.h bar.h|foo.c bar.h"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.h" old)
+   (touch "foo.o" mid)
+   (touch "foo.c" new)
+   (touch "bar.h" new)
+   (initialize quiet)
+   (-> ".c" ".o"
+       (lambda ()
+         (string-append ($@) "|" ($*) "|" ($<) "|" ($^) "|" ($?))))
+   ;; Naming the source again doesn't make it appear twice.
+   (: "foo.o" '("foo.h" "foo.c"))
+   (: "foo.o" '("bar.h" "foo.h"))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "Rules with no recipes add prerequisites to a rule with recipes."
+  '(#t ("link main.o a.o b.o first main.o"))
+  (in-temp-dir
+   (use-stub-system!)
+   (for-each (lambda (name) (touch name old))
+             '("main.o" "a.o" "b.o"))
+   (initialize quiet)
+   (: "prog" '("a.o"))
+   (: "prog" '("main.o") (~ "link" $^ "first" $<))
+   (: "prog" '("b.o" "a.o"))
+   (let ((result (execute #:targets '("prog"))))
+     (list result (commands)))))
+
+(test-equal "A rule with recipes is preferred to a suffix rule."
+  '(#t ("by-hand foo.o"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (touch "foo.h" old)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "compile" $<))
+   (: "foo.o" '("foo.h") (~ "by-hand" $@))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "With no recipes anywhere, a target passes after its prerequisites."
+  '(#t ("build a" "build b"))
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize quiet)
+   (-> ".c" ".o" (~ "compile" $<))
+   (: "all" '("a"))
+   (: "all" '("b"))
+   (: "a" '() "build a")
+   (: "b" '() "build b")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "With no recipes anywhere, a failed prerequisite fails the target."
+  '(#f ())
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize quiet)
+   (: "all" '("missing"))
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "A suffix rule applies to a target whose rules have no recipes."
+  '(#t ("build dep" "link all.c"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "all.c" old)
+   (initialize quiet)
+   (-> ".c" "" (~ "link" $<))
+   (: "all" '("dep"))
+   (: "dep" '() "build dep")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "The recipe #t keeps suffix rules away from a target."
+  '(#t ("build dep"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "all.c" old)
+   (initialize quiet)
+   (-> ".c" "" (~ "link" $<))
+   (: "all" '("dep") #t)
+   (: "dep" '() "build dep")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "Two rules with recipes: a warning, and the later recipes are used."
+  '(#t ("second b a") #t)
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "a" old)
+   (touch "b" old)
+   (initialize quiet)
+   (let* ((warning (with-error-to-string
+                     (lambda ()
+                       (: "out" '("a") (~ "first" $^))
+                       (: "out" '("b") (~ "second" $^)))))
+          (result (execute #:targets '("out"))))
+     (list result
+           (commands)
+           (and (string-contains warning "Warning") #t)))))
+
+(test-equal "A rule with no recipes doesn't cause a warning."
+  ""
+  (in-temp-dir
+   (initialize quiet)
+   (with-error-to-string
+     (lambda ()
+       (: "out" '("a") "build out")
+       (: "out" '("b"))
+       (: "out" '("c"))))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Continuing after an error
 
 (define keep-going '("test" "--verbosity=0" "--continue-on-error"))
