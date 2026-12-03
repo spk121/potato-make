@@ -37,6 +37,13 @@ Version 1.0.1
     involved, instead of a "Stack overflow" error.
   - There is no longer a limit of 30 on the depth of a chain of
     prerequisites.
+  - With --continue-on-error, the build keeps going within a
+    top-level target: after a prerequisite fails, the other
+    prerequisites of the same target are still built.  The option
+    used to have an effect only between top-level targets.
+  - A failed recipe made with ~k still lets the remaining recipes of
+    its rule run, but the target has now failed.  ~k used to behave
+    exactly like ~-, which ignores the failure.
   - In suffix rules, $< and $* are correct when the target suffix
     contains more than one period or is empty.
   - The built-in suffix rules look up their makevars when they are

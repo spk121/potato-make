@@ -178,9 +178,10 @@
          continued?)))
 
 ;; Non-nominal: local continue-on-error (~k) should continue to the
-;; next recipe after a failing command.
+;; next recipe after a failing command, but the target has failed.
 (test-assert "local continue-on-error is honored and execution continues"
   (let ((continued? #f))
+    (install-alternate-system-driver stub-system-fail)
     (initialize '("test" "foo.exe"))
     (: "foo.exe" '("foo.c")
        (~k "cc -o" $@ $<)
@@ -188,7 +189,7 @@
          (set! continued? #t)
          #t))
     (: "foo.c" '() #t)
-    (and (execute)
+    (and (not (execute))
          continued?)))
 
 ;; Non-nominal: global --continue-on-error should keep building later

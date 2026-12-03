@@ -276,7 +276,11 @@ Makevars}.
 Ignore recipe failures and continue.
 
 @item @option{-k}, @option{--continue-on-error}
-Continue building later top-level targets after a failure.
+Keep going after a failure.  A target whose recipe has failed, and
+every target that requires it, has failed, but all the other targets
+are still built: the remaining prerequisites of the targets that
+require it, and the remaining top-level targets.  The build as a whole
+has still failed.
 
 @item @option{-n}, @option{--no-execution}
 Skip normal recipe execution; run only the recipes marked
@@ -518,7 +522,9 @@ and the @sc{cdr} is a string or procedure as above.  The symbol
 modifies how the recipe is run.  @xref{Recipe Helpers}.
 
 When a recipe fails, the remaining recipes of the rule are not run
-and the target has failed, unless errors are being ignored.
+and the target has failed, unless errors are being ignored.  A recipe
+tagged @code{continue-on-error} is the exception: the remaining
+recipes are run, and then the target has failed.
 
 @node Recipe Helpers
 @chapter Recipe Helpers
@@ -565,8 +571,12 @@ recipe.
 
 @deffn Procedure continue-on-error-compose element @dots{}
 @deffnx Procedure ~k element @dots{}
-Like @code{~}, but with the tag @code{continue-on-error}.  After a
-failure, the rule continues with its next recipe instead of stopping.
+Like @code{~}, but with the tag @code{continue-on-error}.  If the
+command fails, the rule continues with its next recipe instead of
+stopping, but, unlike with @code{~-}, the failure is not forgotten:
+once the remaining recipes have run, the target has failed.  This is
+for running every one of a set of independent commands, such as tests,
+and still learning whether any of them failed.
 @end deffn
 
 @deffn Procedure silent-compose element @dots{}
@@ -832,10 +842,15 @@ If a recipe fails:
 With @option{--ignore-errors}, the failure is ignored and the build
 continues.
 @item
-With @option{--continue-on-error}, the top-level target has failed,
-and the build proceeds to the next top-level target.
+With @option{--continue-on-error}, the target has failed, and so has
+every target that requires it, up to the top-level target.  The
+traversal carries on regardless: the other prerequisites of those
+targets are still built, and then the build proceeds to the next
+top-level target.
 @item
-Otherwise, the build stops.
+Otherwise, every target that requires the failed one has failed
+without its remaining prerequisites being considered, and the build
+stops.
 @end itemize
 
 @node Built-in Rules and Makevars

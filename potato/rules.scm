@@ -361,12 +361,19 @@ installs it as the system driver.  Returns the old system driver."
     (every failed? children)))
 
 (define (children-complete? node)
+  "True if there is nothing more to do for the children of this node,
+so that the node itself can be decided."
   (cond
    ((leaf-node? node)
     #t)
    ((eqv? 'target (node-get-rule-type node))
-    (or (every-child-has-passed? node)
-        (any-child-has-failed? node)))
+    (if %continue-on-error?
+        ;; Keep going after a failure: every prerequisite gets its
+        ;; turn, so that as much as possible is built, even though
+        ;; this node is bound to fail.
+        (not (any undetermined? (node-get-children node)))
+        (or (every-child-has-passed? node)
+            (any-child-has-failed? node))))
    ((eqv? 'suffix (node-get-rule-type node))
     (or (every-child-has-failed? node)
         (any-child-has-passed? node)))
@@ -616,14 +623,21 @@ runs them one-by-one, quitting on the first success."
 (define (run-recipes! node recipes)
   "Runs the recipes on this node, one by one.  Recipes are either
 strings, procedures that return strings, or generic procedures.  If a
-failure condition happens, mark the node as having failed."
+failure condition happens, mark the node as having failed.
+
+A failed recipe normally ends the run.  The failure of a recipe tagged
+'ignore-error is forgotten.  The failure of a recipe tagged
+'continue-on-error is remembered: the remaining recipes are still run,
+but the node has failed."
   (unless (node? node)
     (scm-error 'wrong-type-arg "run-recipes!" "Not a node: ~S" (list node) #f))
   ;;(unless (and (list? recipes) (not (null? recipes)))
   ;;  (scm-error 'wrong-type-arg "run-recipes!" "Not a non-null list: ~S" (list recipes) #f))
 
   (let ((i 0)
-        (len (length recipes)))
+        (len (length recipes))
+        ;; True once a 'continue-on-error recipe has failed.
+        (deferred-failure? #f))
     (while (< i len)
       (let* ((opt/recipe (list-ref recipes i))
              (opt (car opt/recipe))
@@ -707,15 +721,22 @@ failure condition happens, mark the node as having failed."
           ;; Can't be converted to a viable string or procedure
           (scm-error 'misc-error "run-recipes!" "bad recipe: ~S" (list recipe) #f)))
 
-        (when (and (failed? node)
-                   (or %ignore-errors?
-                 (eq? 'continue-on-error opt)
-                       (eq? 'ignore-error opt)))
-          ;; Ignore this recipe failure and keep going.
-          (set-pass! node))
+        (when (failed? node)
+          (cond
+           ((or %ignore-errors?
+                (eq? 'ignore-error opt))
+            ;; Ignore this recipe failure and keep going.
+            (set-pass! node))
+           ((eq? 'continue-on-error opt)
+            ;; Keep going, but don't forget this recipe failure.
+            (set! deferred-failure? #t)
+            (set-pass! node))))
 
         (when (failed? node) (break))
         (set! i (1+ i))))
+
+    (when deferred-failure?
+      (set-fail! node))
 
     (when (passed? node)
       (let ((name (node-get-name node)))

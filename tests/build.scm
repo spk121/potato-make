@@ -514,6 +514,137 @@ if it doesn't raise one."
      (list result (commands)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Continuing after an error
+
+(define keep-going '("test" "--verbosity=0" "--continue-on-error"))
+
+(define (failing-recipe name)
+  "A recipe that records that it was run, like a command would, and
+then fails."
+  (lambda ()
+    (stub-system-pass (string-append "build " name))
+    #f))
+
+(test-equal "Without -k, a failed prerequisite stops its siblings."
+  '(#f ("build bad"))
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize quiet)
+   (: "all" '("bad" "good") "build all")
+   (: "bad" '() (failing-recipe "bad"))
+   (: "good" '() "build good")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "With -k, the siblings of a failed prerequisite are built."
+  '(#f ("build bad" "build good"))
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize keep-going)
+   (: "all" '("bad" "good") "build all")
+   (: "bad" '() (failing-recipe "bad"))
+   (: "good" '() "build good")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "With -k, the build keeps going at every level of the graph."
+  '(#f ("build bad" "build x" "build y" "build z"))
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize keep-going)
+   (: "all" '("left" "z") "build all")
+   (: "left" '("mid" "y") "build left")
+   (: "mid" '("bad" "x") "build mid")
+   (: "bad" '() (failing-recipe "bad"))
+   (: "x" '() "build x")
+   (: "y" '() "build y")
+   (: "z" '() "build z")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "With -k, a missing prerequisite doesn't stop its siblings."
+  '(#f ("build good"))
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize keep-going)
+   (: "all" '("missing" "good") "build all")
+   (: "good" '() "build good")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "With -k, a build with no failures is unaffected."
+  '(#t ("build a" "build b" "build all"))
+  (in-temp-dir
+   (use-stub-system!)
+   (initialize keep-going)
+   (: "all" '("a" "b") "build all")
+   (: "a" '() "build a")
+   (: "b" '() "build b")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "With -k, a suffix rule still stops at the first usable source."
+  ;; The suffix rule that was defined last is tried first.
+  '(#t ("from-f foo.f"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.c" old)
+   (touch "foo.f" old)
+   (initialize keep-going)
+   (-> ".c" ".o" (~ "from-c" $<))
+   (-> ".f" ".o" (~ "from-f" $<))
+   (let ((result (execute #:targets '("foo.o"))))
+     (list result (commands)))))
+
+(test-equal "A failed ~k recipe lets the rest run, but the target fails."
+  '(#f ("first" "second" "third"))
+  (in-temp-dir
+   (reset-commands!)
+   (install-alternate-system-driver
+    (lambda (cmd)
+      (stub-system-pass cmd)
+      (if (string=? cmd "second") 1 0)))
+   (initialize quiet)
+   (: "all" '("part") "build all")
+   (: "part" '() "first" (~k "second") "third")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "A failed ~- recipe lets the rest run, and the target passes."
+  '(#t ("first" "second" "third" "build all"))
+  (in-temp-dir
+   (reset-commands!)
+   (install-alternate-system-driver
+    (lambda (cmd)
+      (stub-system-pass cmd)
+      (if (string=? cmd "second") 1 0)))
+   (initialize quiet)
+   (: "all" '("part") "build all")
+   (: "part" '() "first" (~- "second") "third")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "After a failed ~k recipe, an ordinary failure still stops the rule."
+  '(#f ("first" "second"))
+  (in-temp-dir
+   (reset-commands!)
+   (install-alternate-system-driver stub-system-fail)
+   (initialize quiet)
+   (: "all" '() (~k "first") "second" "third")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+(test-equal "With --ignore-errors, a failed ~k recipe is ignored."
+  '(#t ("first" "second"))
+  (in-temp-dir
+   (reset-commands!)
+   (install-alternate-system-driver stub-system-fail)
+   (initialize '("test" "--verbosity=0" "--ignore-errors"))
+   (: "all" '() (~k "first") "second")
+   (let ((result (execute)))
+     (list result (commands)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Output
 
 (define (build-with-arguments . args)
