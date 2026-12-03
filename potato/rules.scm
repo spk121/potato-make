@@ -454,9 +454,10 @@ the extra prerequisites."
 
 (define (up-to-date? node)
   "Checks if node is up to date:
+- it has children
 - it has an mtime
-- all its children have mtimes
-- its mtime is older than the mtime of its children"
+- all its children, and extra children, have mtimes
+- none of its children, or extra children, has a later mtime than its own"
   (let ((children (append (node-get-children node)
                           (node-get-extras node)))
         (parent-mtime (node-get-mtime node)))
@@ -795,38 +796,143 @@ file exists."
         ;; else
         (set-fail! node))))
 
-;; Start at root
-
-;; If cur is UNDETERMINED, find a leaf that is UNDETERMINED.
-;; Descent to first leaf.
-;; If self's mtime is earlier than parent's mtime, mark self as PASS.
-;; Elif self has rules, run rules and mark self PASS/FAIL.
-;; Else self has no mtime or rules, so mark self FAIL.
-;; Go to parent.
-
-;; IF PASS or FAIL, go to parent
-
-;; IF UNDETERMINED do these...
-
-;; Are we done with the children?
-;; If AND rule and one child is FAIL, stop
-;; If OR rule and one child is PASS, stop
-;; If no children left, stop
-;; Else keep going
-
-;; Did the children pass?
-;; IF AND rule and all children are PASS, true
-;; IF OR rule an one child is PASS, true
-;; Otherwise, false
-
-;; If the children FAIL, cur is FAIL
-;; If the children PASS, run rules and mark self PASS/FAIL
-;; Go to parent
-
-;; 3 failures
-;; - If anything fails, stop immediately
-;; - If anything fails, searching through tree
-;; - Ignore errors
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; THE BUILD ALGORITHM
+;;
+;; A build has two phases.  First, 'create-node' constructs a graph of
+;; nodes for a top-level target.  Then, 'build' walks that graph,
+;; deciding for each node whether it is PASS or FAIL.
+;;
+;; PHASE 1: CONSTRUCTING THE GRAPH
+;;
+;; There is exactly one node per target name.  The nodes are kept in a
+;; hash table that is shared by all the top-level targets of a run, so
+;; a target that is a prerequisite of several others is a single node
+;; with several parents.  The graph is directed and acyclic.
+;;
+;; Every node starts as UNDETERMINED, and records the mtime of its
+;; file, if the file exists.  Then the node gets its rules and its
+;; children.
+;;
+;; 1. Target rules have priority.  All the target rules for the name
+;;    are gathered, and their prerequisites are combined: first those
+;;    of the rule that has recipes, then the rest in script order,
+;;    without duplicates.  If one of the rules has recipes, this is a
+;;    TARGET node, and its children are the nodes of the combined
+;;    prerequisites.  (If several rules have recipes, the last one
+;;    defined is used.)
+;;
+;; 2. Otherwise, the suffix rules are checked in the order in which
+;;    they were defined, those of the script before the built-in
+;;    ones.  A suffix rule is a candidate if the name ends with its
+;;    target suffix and its source, which is the name with the target
+;;    suffix replaced by the source suffix, exists as a file or can
+;;    itself be made by some rule.  If there are any candidates, this
+;;    is a SUFFIX node.  It has one child per candidate, the node of
+;;    that candidate's source, in order of priority.  Its extra
+;;    children are the nodes of the combined prerequisites from step
+;;    1, if there were target rules without recipes.
+;;
+;; 3. Otherwise, if there were target rules, none of which has
+;;    recipes, this is a TARGET node whose only recipe is one that
+;;    always passes.  Its children are the nodes of the combined
+;;    prerequisites.
+;;
+;; 4. Otherwise, this is a DEFAULT node, which has no rules and no
+;;    children.
+;;
+;; Three things keep the construction finite.
+;; - A name that is still under construction is marked as in progress
+;;   in the hash table.  If a prerequisite of a target rule turns out
+;;   to be in progress, a target depends on itself, and that is an
+;;   error.
+;; - A suffix rule whose source is in progress is not a candidate.
+;; - A suffix rule is used at most once in a chain of suffix rules.
+;;
+;; PHASE 2: WALKING THE GRAPH
+;;
+;; The walk is depth-first and iterative.  It starts at the root, and
+;; keeps a stack of the nodes between the root and the current node,
+;; because a node may have several parents.
+;;
+;; If the current node is PASS or FAIL, go back up to the node on top
+;; of the stack.  If the stack is empty, this is the root, and its
+;; status is the result of the build.  Since nodes are shared, a node
+;; that was decided on behalf of one parent is never visited again on
+;; behalf of another.
+;;
+;; If the current node is UNDETERMINED, ask three questions in turn.
+;;
+;; A. Are we done with the children?  ('children-complete?')
+;; - A node without children: yes.
+;; - A TARGET node needs all of its children (AND): yes, if every
+;;   child is PASS or if any child is FAIL.
+;; - A SUFFIX node needs one of its children (OR): its children are
+;;   done if one is PASS or if all are FAIL.  If all are FAIL, yes.
+;;   If one is PASS, then the extra children are needed as well (AND),
+;;   as for a TARGET node.
+;; If not, go down to the next child that is UNDETERMINED, and start
+;; over from there.  The children are visited in order.  For a SUFFIX
+;; node, the extra children come after the children.
+;;
+;; B. Did the children pass?  ('children-passed?')
+;; - A node without children: yes.
+;; - A TARGET node: yes, if every child is PASS.
+;; - A SUFFIX node: yes, if one child is PASS and every extra child
+;;   is PASS.
+;; If not, the node is FAIL, and none of its recipes are run.
+;;
+;; C. Is the node up to date?  ('up-to-date?')
+;; Yes, if it has children, its file exists, the files of all of its
+;; children and extra children exist, and none of them is newer than
+;; its own file.  If so, the node is PASS, and none of its recipes are
+;; run.  A node without children is never up to date.  Note that every
+;; child of a SUFFIX node counts here, even one that was never
+;; visited because an earlier child passed.
+;;
+;; If the node is not up to date, its rules are run, and they decide
+;; whether it is PASS or FAIL.
+;; - A TARGET node runs the recipes of its rule.
+;; - A SUFFIX node runs the recipes of the suffix rule that belongs
+;;   to its first child that is PASS.  Usually only one child is
+;;   PASS.  If more are, because another parent had them built, and
+;;   the recipes fail, the rule of the next child that is PASS is
+;;   tried.
+;; - A DEFAULT node is PASS if its file exists, and FAIL otherwise.
+;; After the recipes of a node have passed, the mtime of the node is
+;; read again, since the recipes probably wrote the file.
+;;
+;; So a target rule without prerequisites has its recipes run every
+;; time, and a file that no rule can make is PASS just when it
+;; exists.
+;;
+;; RUNNING RECIPES
+;;
+;; The recipes of a rule are run in order ('run-recipes!').
+;; - When a recipe fails, the node is FAIL and the rest of the
+;;   recipes are not run.
+;; - When a recipe made by ~- fails, or any recipe fails while errors
+;;   are being ignored, the failure is forgotten.  The rest of the
+;;   recipes are run and they decide the status of the node.
+;; - When a recipe made by ~k fails, the rest of the recipes are run,
+;;   and then the node is FAIL.
+;; - With --no-execution, only the recipes made by ~+ are run.  A
+;;   recipe that is skipped counts as having passed.
+;;
+;; FAILURES
+;;
+;; What happens after a node is FAIL depends on the mode.
+;; - Normally, a TARGET node is done with its children as soon as one
+;;   of them is FAIL, so the failure goes straight up to the root, and
+;;   'execute' doesn't start on the next top-level target.
+;; - With --continue-on-error, question A changes: a TARGET node, and
+;;   the extra children of a SUFFIX node, are not done until every
+;;   child is PASS or FAIL.  Every node that can be built is built,
+;;   although each node above the failure is FAIL.  'execute' goes on
+;;   to the next top-level target, and reports failure at the end.
+;; - With --ignore-errors, the failures of recipes are forgotten as
+;;   they happen, so a node is only FAIL when it is a file that
+;;   doesn't exist and that no rule can make, or when a child is FAIL.
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; LET'S GO!
