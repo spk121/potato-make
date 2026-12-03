@@ -819,6 +819,8 @@ is announced in the event queue."
 ;; The number of jobs that have been started and that haven't
 ;; finished.
 (define %running-jobs 0)
+;; The number of commands that are running in the background.
+(define %pending-commands 0)
 
 (define (slot-available?)
   "True if another job may be started."
@@ -946,6 +948,7 @@ there."
                 (cond
                  ((asynchronous-commands?)
                   ;; To be continued, in 'command-finished!'.
+                  (set! %pending-commands (1+ %pending-commands))
                   (spawn-command! job command-or-result))
                  (else
                   (record-recipe-result!
@@ -970,6 +973,7 @@ there."
 (define (command-finished! job passed? on-finish)
   "Carry on with JOB now that the command it was waiting for has
 finished."
+  (set! %pending-commands (1- %pending-commands))
   (record-recipe-result! job passed?)
   (continue-job! job on-finish))
 
@@ -1512,24 +1516,41 @@ built twice."
     (set! %wake '())
     (set! %starved '())
     (set! %running-jobs 0)
+    (set! %pending-commands 0)
     (when (>= %verbosity 3)
       (out "Begin building target ~a~A~a.~%~!" (lquo) root (rquo)))
-    (when (undetermined? tree)
-      (request! tree #f))
-    (let loop ()
-      ;; Once the top-level target is decided, nothing more is
-      ;; started.  The jobs that are running are left to finish.
-      (when (undetermined? tree)
-        (pump!))
-      (cond
-       ((> %running-jobs 0)
-        (for-each (lambda (event)
-                    (command-finished! (car event) (cdr event) finish!))
-                  (wait-for-events!))
-        (loop))
-       ((undetermined? tree)
-        (scm-error 'misc-error "build"
-                   "Cannot make progress on target ~S" (list root) #f))))
+    (catch #t
+      (lambda ()
+        (when (undetermined? tree)
+          (request! tree #f))
+        (let loop ()
+          ;; Once the top-level target is decided, nothing more is
+          ;; started.  The jobs that are running are left to finish.
+          (when (undetermined? tree)
+            (pump!))
+          (cond
+           ((> %running-jobs 0)
+            (for-each (lambda (event)
+                        (command-finished! (car event) (cdr event) finish!))
+                      (wait-for-events!))
+            (loop))
+           ((undetermined? tree)
+            (scm-error 'misc-error "build"
+                       "Cannot make progress on target ~S" (list root) #f)))))
+      (lambda (key . args)
+        ;; Something went badly wrong: most likely, a recipe that is
+        ;; a procedure raised an error, or called 'exit'.  The build
+        ;; is over, but the commands that are running in the
+        ;; background aren't.  Wait for them, so that they don't
+        ;; outlive the build, and so that the news of their finishing
+        ;; doesn't turn up in the middle of some later build.
+        (let drain ()
+          (when (> %pending-commands 0)
+            (set! %pending-commands
+              (- %pending-commands (length (wait-for-events!))))
+            (drain)))
+        (flush-output!)
+        (apply throw key args)))
     (flush-output!)
     (when (>= %verbosity 1)
       (out "~a~A~a: ~ACOMPLETE~A~%~!"

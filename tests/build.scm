@@ -1147,6 +1147,28 @@ the same time as it is."
                        lines)
                 #t)))))
 
+(test-equal "An error in a procedure recipe waits for the running commands."
+  '(kaboom #t #t ("p" "q"))
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 2))
+   (: "all" '("slow" "boom"))
+   (: "slow" '() "sleep 0.3; touch slow.done")
+   (: "boom" '() (lambda () (throw 'kaboom)))
+   (let* ((thrown (catch 'kaboom
+                    (lambda () (execute) #f)
+                    (lambda (key . args) key)))
+          ;; The command had finished by the time the error got out.
+          (finished? (file-exists? "slow.done")))
+     ;; And a later build is none the worse for it.
+     (initialize (jobs 2))
+     (: "all" '("p" "q"))
+     (: "p" '() "sleep 0.2; touch p")
+     (: "q" '() "sleep 0.2; touch q")
+     (let ((result (execute)))
+       (list thrown finished? result
+             (filter file-exists? '("p" "q" "boom")))))))
+
 (test-equal "A stand-in for the system procedure is called by the build itself."
   '(#t ("build a" "build b" "build all"))
   (in-temp-dir
