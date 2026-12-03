@@ -292,7 +292,24 @@ Skip normal recipe execution; run only the recipes marked
 @code{always-execute}.  The commands that were skipped are printed.
 
 @item @option{-A}, @option{--ascii}
-Use ASCII-only output and no colors.
+Use ASCII-only output and no colors.  This overrides
+@option{--color}.
+
+@item @option{--color=always}, @option{--color=never}, @option{--color=auto}
+Whether to use colors in messages.  The default is @samp{auto}.
+
+With @samp{auto}, the standard output and the standard error are
+examined when the script is initialized, before anything is built, and
+each one on its own, since they may lead to different places.  Colors
+are used on one that is a terminal, unless the environment variable
+@env{NO_COLOR} is set, or @env{TERM} is unset or is @samp{dumb}.  So
+there are no color codes in output that is redirected to a file or to
+another program.
+
+In the same way, characters outside of ASCII, such as arrows and
+curved quotation marks, are only used on a stream whose character
+encoding is a Unicode one, which normally follows from the locale.
+Otherwise the ASCII equivalents are used.
 
 @item @option{-S}, @option{--strict}
 Raise an error when an unset makevar is referenced.

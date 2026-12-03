@@ -15,6 +15,14 @@ Version 1.0.2
     standard error to the current error port, a line at a time.  A
     command no longer writes directly to the terminal.
 
+  - Colors are only used in messages that go to a terminal, and
+    characters outside of ASCII are only used where the encoding is a
+    Unicode one.  This is worked out when the script is initialized,
+    separately for the standard output and the standard error.  The
+    environment variable NO_COLOR is honored.  The new option
+    --color=always|never|auto overrides it.  Colors and such
+    characters used to appear in all output, unless --ascii was given.
+
 * Changes: rules
 
   - A target rule that has no recipes now only adds prerequisites to

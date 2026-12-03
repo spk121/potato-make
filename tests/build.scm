@@ -1219,4 +1219,32 @@ what it printed."
          (string-contains out "echo eager value lazy value")
          (not (string-contains out "echo silent")))))
 
+(define escape (string #\escape))
+
+(test-assert "By default, output that doesn't go to a terminal has no colors."
+  (let ((out (build-with-arguments "--verbosity=2")))
+    (and (string-contains out "PASS")
+         (not (string-contains out escape)))))
+
+(test-assert "--color=always uses colors anyway."
+  (let ((out (build-with-arguments "--verbosity=2" "--color=always")))
+    (and (string-contains out "PASS")
+         (string-contains out escape)
+         #t)))
+
+(test-assert "--color=never doesn't, and --ascii overrides --color=always."
+  (not (or (string-contains (build-with-arguments "--verbosity=2"
+                                                  "--color=never")
+                            escape)
+           (string-contains (build-with-arguments "--verbosity=2"
+                                                  "--color=always" "--ascii")
+                            escape))))
+
+(test-assert "An invalid --color setting is ignored, with a warning."
+  (string-contains
+   (with-error-to-string
+     (lambda ()
+       (initialize '("test" "--verbosity=0" "--color=sometimes"))))
+   "Warning"))
+
 (test-exit "build")

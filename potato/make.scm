@@ -85,6 +85,7 @@
     (no-execution      (single-char #\n) (value #f))
     (jobs              (single-char #\j) (value #t))
     (ascii             (single-char #\A) (value #f))
+    (color                               (value #t))
     (strict            (single-char #\S) (value #f))
     ))
 
@@ -131,6 +132,8 @@ ID must be unique; duplicate IDs are ignored."
   (format #t "         only execute rules marked as 'always execute'~%")
   (format #t "    -A, --ascii~%")
   (format #t "                       ASCII only output and no colors~%")
+  (format #t "    --color=always|never|auto~%")
+  (format #t "       use colors: by default, only on a terminal~%")
   (format #t "    -S, --strict~%")
   (format #t "                causes some behaviours to throw errors~%")
   (for-each
@@ -204,6 +207,7 @@ arguments."
         (%opt-no-execution #f)
         (%opt-jobs 1)
         (%opt-ascii #f)
+        (%opt-color 'auto)
         (%opt-strict #f))
     (when (option-ref options 'help #f)
       (display-help-and-exit (car arguments)))
@@ -264,13 +268,23 @@ arguments."
                     (option-ref options 'jobs #f)))))
     (when (option-ref options 'ascii #f)
       (set! %opt-ascii #t))
+    (when (option-ref options 'color #f)
+      (let ((color (option-ref options 'color #f)))
+        (if (member color '("always" "never" "auto"))
+            (set! %opt-color (string->symbol color))
+            (format (current-error-port)
+                    "Warning: ignoring invalid color setting ~s.~%"
+                    color))))
     (when (option-ref options 'strict #f)
       (set! %opt-strict #t))
 
     ;; Now that all the options are set, we can set up
     ;; the build environment.
     (let ((extra (option-ref options '() '())))
-      (initialize-text %opt-ascii)
+      ;; This is the moment to find out what the standard output and
+      ;; the standard error are connected to, each on its own, before
+      ;; any command is run.
+      (initialize-text %opt-ascii %opt-color 'auto)
       (initialize-makevars (parse-macros extra)
                            %opt-environment
                            %opt-elevate-environment
