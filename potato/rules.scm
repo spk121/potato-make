@@ -1403,15 +1403,23 @@ list of names of the targets that led to this one, innermost first."
 ;; when the signal comes from the terminal, as with Control-C, which
 ;; goes to every process in the foreground.
 
-;; SIGUSR2 is not one of POSIX make's.  It is treated like the others,
-;; where it exists, so that there is a signal to test this with that
-;; nothing else has designs on: shells start background processes with
-;; SIGINT and SIGQUIT ignored, for one.
-(define %signals
+;; SIGUSR2 is not one of POSIX make's.  It is treated like the others
+;; only if the environment variable POTATO_MAKE_SIGUSR2 is set, so
+;; that there is a signal to test this with: shells start background
+;; processes with SIGINT and SIGQUIT ignored, for one.
+;;
+;; It has to be asked for because SIGUSR2 is not ours to take
+;; everywhere.  On FreeBSD and on the Hurd, Guile's garbage collector
+;; uses it to restart the threads that it has stopped.
+(define (interrupting-signals)
+  "The signals that interrupt a build."
   (append (list SIGHUP SIGINT SIGQUIT SIGTERM)
-          (if (defined? 'SIGUSR2)
-              (list SIGUSR2)
-              '())))
+          (let ((wanted (getenv "POTATO_MAKE_SIGUSR2")))
+            (if (and (defined? 'SIGUSR2)
+                     wanted
+                     (not (string-null? wanted)))
+                (list SIGUSR2)
+                '()))))
 
 ;; The signal that has interrupted the build, or #f.
 (define %interrupted #f)
@@ -1447,7 +1455,7 @@ in place.  A signal that is being ignored is left that way."
                     (begin
                       (sigaction signum handle-signal)
                       (cons signum old)))))
-           %signals)))
+           (interrupting-signals))))
       thunk
       (lambda ()
         (for-each (lambda (entry)

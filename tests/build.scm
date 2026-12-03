@@ -1198,10 +1198,11 @@ the same time as it is."
 ;; A signal ends the process, so these builds are run by another
 ;; Guile, which is sent the signal once its build is under way.
 
-(define (interrupt-a-build signal jobs)
+(define* (interrupt-a-build signal jobs #:optional (environment ""))
   "Run a build script in the current directory, send it SIGNAL once
 its first command has started, and return its exit status.  What it
-wrote to the error port is left in the file 'errors'."
+wrote to the error port is left in the file 'errors'.  ENVIRONMENT is
+a string of shell variable assignments for the build."
   (call-with-output-file "makefile.scm"
     (lambda (port)
       (for-each
@@ -1218,7 +1219,8 @@ wrote to the error port is left in the file 'errors'."
   (touch "kept.txt" mid "keep")
   (call-with-output-file "run.sh"
     (lambda (port)
-      (format port "~a --no-auto-compile -L ~s -s makefile.scm 2> errors &~%"
+      (format port "~a ~a --no-auto-compile -L ~s -s makefile.scm 2> errors &~%"
+              environment
               (or (getenv "GUILE") "guile")
               (getenv "abs_top_srcdir"))
       (display "pid=$!
@@ -1245,10 +1247,21 @@ done
            ;; A target whose recipes hadn't touched it is left alone.
            (call-with-input-file "kept.txt" read-string)))))
 
-(test-equal "SIGUSR2 does the same."
+(test-equal "SIGUSR2 is left alone by default."
+  ;; So it just ends the process, with nothing tidied up.
+  '(#t #t "")
+  (in-temp-dir
+   (let ((status (interrupt-a-build "USR2" "--jobs=1"
+                                    "POTATO_MAKE_SIGUSR2=")))
+     (list (= status (+ 128 SIGUSR2))
+           (file-exists? "out.txt")
+           (call-with-input-file "errors" read-string)))))
+
+(test-equal "SIGUSR2 does the same as SIGTERM if POTATO_MAKE_SIGUSR2 is set."
   '(#t #f #f #t "keep")
   (in-temp-dir
-   (let ((status (interrupt-a-build "USR2" "--jobs=1")))
+   (let ((status (interrupt-a-build "USR2" "--jobs=1"
+                                    "POTATO_MAKE_SIGUSR2=1")))
      (list (= status (+ 128 SIGUSR2))
            (file-exists? "out.txt")
            (file-exists? "after")
