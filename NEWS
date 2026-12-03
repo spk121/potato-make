@@ -14,7 +14,6 @@ Version 1.0.2
     writes it itself: standard output to the current output port and
     standard error to the current error port, a line at a time.  A
     command no longer writes directly to the terminal.
-
   - Colors are only used in messages that go to a terminal, and
     characters outside of ASCII are only used where the encoding is a
     Unicode one.  This is worked out when the script is initialized,
