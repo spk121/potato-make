@@ -1245,6 +1245,18 @@ done
            ;; A target whose recipes hadn't touched it is left alone.
            (call-with-input-file "kept.txt" read-string)))))
 
+(test-equal "SIGUSR2 does the same."
+  '(#t #f #f #t "keep")
+  (in-temp-dir
+   (let ((status (interrupt-a-build "USR2" "--jobs=1")))
+     (list (= status (+ 128 SIGUSR2))
+           (file-exists? "out.txt")
+           (file-exists? "after")
+           (and (string-contains (call-with-input-file "errors" read-string)
+                                 "Deleting file \"out.txt\"")
+                #t)
+           (call-with-input-file "kept.txt" read-string)))))
+
 (test-equal "SIGHUP does the same, with several jobs running."
   '(129 #f #f "keep")
   (in-temp-dir

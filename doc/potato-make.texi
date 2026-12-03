@@ -983,6 +983,13 @@ Then the signal takes its usual course, which is to end the process.
 A signal that was being ignored when the build began, as
 @code{SIGHUP} is under @command{nohup}, goes on being ignored.
 
+On systems that have it, @code{SIGUSR2} interrupts a build in just the
+same way.  This is not something that POSIX @command{make} does.  It
+is there for testing how a build script copes with being interrupted,
+since some of the other signals are awkward to send from a script: a
+shell, for one, starts its background processes with @code{SIGINT} and
+@code{SIGQUIT} ignored.
+
 The commands of recipes are run by a shell, and it is that shell that
 the signal is passed on to.  A program that the shell is running at
 the time is not sent the signal by Potato Make.  It does get one when

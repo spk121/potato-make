@@ -25,7 +25,8 @@ Version 1.0.2
     SIGTERM, now stops the commands that are running and removes the
     files of the targets that were being built, which are probably
     incomplete, as POSIX make does.  The signals used to end Potato
-    Make at once, leaving the commands running.
+    Make at once, leaving the commands running.  SIGUSR2 interrupts a
+    build in the same way, for the sake of testing.
   - The MAKEFLAGS environment variable may hold the tokens jobs=N and
     color=WHEN, which act like the options --jobs and --color.  As
     with its other tokens, such as ascii, the command line takes

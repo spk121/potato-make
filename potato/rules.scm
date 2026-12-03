@@ -1403,7 +1403,15 @@ list of names of the targets that led to this one, innermost first."
 ;; when the signal comes from the terminal, as with Control-C, which
 ;; goes to every process in the foreground.
 
-(define %signals (list SIGHUP SIGINT SIGQUIT SIGTERM))
+;; SIGUSR2 is not one of POSIX make's.  It is treated like the others,
+;; where it exists, so that there is a signal to test this with that
+;; nothing else has designs on: shells start background processes with
+;; SIGINT and SIGQUIT ignored, for one.
+(define %signals
+  (append (list SIGHUP SIGINT SIGQUIT SIGTERM)
+          (if (defined? 'SIGUSR2)
+              (list SIGUSR2)
+              '())))
 
 ;; The signal that has interrupted the build, or #f.
 (define %interrupted #f)
