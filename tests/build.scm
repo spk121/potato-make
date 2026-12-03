@@ -1193,6 +1193,68 @@ the same time as it is."
           (execute #:exit? #f)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Signals
+;;
+;; A signal ends the process, so these builds are run by another
+;; Guile, which is sent the signal once its build is under way.
+
+(define (interrupt-a-build signal jobs)
+  "Run a build script in the current directory, send it SIGNAL once
+its first command has started, and return its exit status.  What it
+wrote to the error port is left in the file 'errors'."
+  (call-with-output-file "makefile.scm"
+    (lambda (port)
+      (for-each
+       (lambda (form) (write form port) (newline port))
+       `((use-modules (potato make))
+         (initialize (list "test" "--verbosity=0" ,jobs))
+         (: "all" '("out.txt" "kept.txt"))
+         (: "out.txt" '()
+            "echo partial > out.txt; touch started; sleep 20; touch after")
+         (: "kept.txt" '("kept.in")
+            "sleep 20")
+         (execute)))))
+  (touch "kept.in" old)
+  (touch "kept.txt" mid "keep")
+  (call-with-output-file "run.sh"
+    (lambda (port)
+      (format port "~a --no-auto-compile -L ~s -s makefile.scm 2> errors &~%"
+              (or (getenv "GUILE") "guile")
+              (getenv "abs_top_srcdir"))
+      (display "pid=$!
+n=0
+while [ ! -f started ]; do
+  n=$((n+1)); [ $n -gt 600 ] && exit 99; sleep 0.1
+done
+" port)
+      (format port "kill -~a $pid~%wait $pid~%" signal)))
+  (status:exit-val (system "sh run.sh")))
+
+(test-equal "SIGTERM ends the build, and removes the target that was being built."
+  ;; 143 is how a shell reports death by signal 15.
+  '(143 #f #f #t "keep")
+  (in-temp-dir
+   (let ((status (interrupt-a-build "TERM" "--jobs=1")))
+     (list status
+           (file-exists? "out.txt")
+           ;; The command was stopped too.
+           (file-exists? "after")
+           (and (string-contains (call-with-input-file "errors" read-string)
+                                 "Deleting file \"out.txt\"")
+                #t)
+           ;; A target whose recipes hadn't touched it is left alone.
+           (call-with-input-file "kept.txt" read-string)))))
+
+(test-equal "SIGHUP does the same, with several jobs running."
+  '(129 #f #f "keep")
+  (in-temp-dir
+   (let ((status (interrupt-a-build "HUP" "--jobs=2")))
+     (list status
+           (file-exists? "out.txt")
+           (file-exists? "after")
+           (call-with-input-file "kept.txt" read-string)))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Output
 
 (define (build-with-arguments . args)

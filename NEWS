@@ -21,6 +21,11 @@ Version 1.0.2
     environment variable NO_COLOR is honored.  The new option
     --color=always|never|auto overrides it.  Colors and such
     characters used to appear in all output, unless --ascii was given.
+  - Interrupting a build with Control-C, or with SIGHUP, SIGQUIT or
+    SIGTERM, now stops the commands that are running and removes the
+    files of the targets that were being built, which are probably
+    incomplete, as POSIX make does.  The signals used to end Potato
+    Make at once, leaving the commands running.
   - The MAKEFLAGS environment variable may hold the tokens jobs=N and
     color=WHEN, which act like the options --jobs and --color.  As
     with its other tokens, such as ascii, the command line takes

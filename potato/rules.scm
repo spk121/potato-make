@@ -752,7 +752,8 @@ or the 'spawn' procedure."
 (define (spawn-command! job command)
   "Start the shell command COMMAND in the background, on behalf of
 JOB.  Its output goes to the output queue.  When it has finished, that
-is announced in the event queue."
+is announced in the event queue.  Returns the process ID of the
+command, or #f if it couldn't be started."
   (let* ((out-pipe (pipe))
          (err-pipe (pipe))
          (input (if (file-port? (current-input-port))
@@ -792,7 +793,8 @@ is announced in the event queue."
                                            key args))
                   #f))))
          ;; This comes after all of the output of the command.
-         (enqueue-event! job passed?))))))
+         (enqueue-event! job passed?))))
+    pid))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; JOBS
@@ -821,6 +823,11 @@ is announced in the event queue."
 (define %running-jobs 0)
 ;; The number of commands that are running in the background.
 (define %pending-commands 0)
+;; The process IDs of those commands.  Each entry is a pair of a job
+;; and a process ID.
+(define %running-commands '())
+;; The nodes whose recipes are being run.
+(define %running-nodes '())
 
 (define (slot-available?)
   "True if another job may be started."
@@ -866,6 +873,7 @@ FAIL.  That may happen before this procedure returns."
              (suffix-rule-prep-automatic-variables node rule)
              (suffix-rule-get-recipes rule))))))
     (set! %running-jobs (1+ %running-jobs))
+    (set! %running-nodes (cons node %running-nodes))
     (node-set-running! node #t)
     (continue-job! (make-job node recipes (save-automatic-variables))
                    on-finish)))
@@ -949,7 +957,10 @@ there."
                  ((asynchronous-commands?)
                   ;; To be continued, in 'command-finished!'.
                   (set! %pending-commands (1+ %pending-commands))
-                  (spawn-command! job command-or-result))
+                  (let ((pid (spawn-command! job command-or-result)))
+                    (when pid
+                      (set! %running-commands
+                        (cons (cons job pid) %running-commands)))))
                  (else
                   (record-recipe-result!
                    job (zero? (%system-proc command-or-result)))
@@ -974,6 +985,10 @@ there."
   "Carry on with JOB now that the command it was waiting for has
 finished."
   (set! %pending-commands (1- %pending-commands))
+  (set! %running-commands
+    (filter (lambda (entry)
+              (not (eq? job (car entry))))
+            %running-commands))
   (record-recipe-result! job passed?)
   (continue-job! job on-finish))
 
@@ -991,6 +1006,7 @@ FAIL."
                        (regular-file? name))
               (node-set-mtime! node (compute-mtime name))))))
     (node-set-running! node #f)
+    (set! %running-nodes (delq node %running-nodes))
     (set! %running-jobs (1- %running-jobs))
     (on-finish node)))
 
@@ -1371,6 +1387,93 @@ list of names of the targets that led to this one, innermost first."
       node)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; SIGNALS
+;;
+;; As in POSIX make, when a build is interrupted by SIGHUP, SIGINT,
+;; SIGQUIT or SIGTERM, the targets that were being built are removed,
+;; since they are probably incomplete but would look up to date to the
+;; next build.  Then the signal takes its usual course, which is to
+;; end the process.
+;;
+;; The signal is first passed on to the commands that are running, and
+;; they are waited for, so that none is left behind, still writing the
+;; file that has just been removed.  That goes for the commands
+;; themselves, which are shells.  A program that a shell had started
+;; is not sent the signal by us, although it gets one all the same
+;; when the signal comes from the terminal, as with Control-C, which
+;; goes to every process in the foreground.
+
+(define %signals (list SIGHUP SIGINT SIGQUIT SIGTERM))
+
+;; The signal that has interrupted the build, or #f.
+(define %interrupted #f)
+
+(define (signal-commands! signum)
+  "Send the signal SIGNUM to the commands that are running."
+  (for-each (lambda (entry)
+              (false-if-exception (kill (cdr entry) signum)))
+            %running-commands))
+
+(define (handle-signal signum)
+  "This is called in the controlling thread, in the middle of whatever
+it was doing, when a signal arrives."
+  (signal-commands! signum)
+  ;; A second signal only goes to the commands, in case they need
+  ;; telling twice.  The build is being wound up already.
+  (unless %interrupted
+    (set! %interrupted signum)
+    (throw 'potato-make-interrupted signum)))
+
+(define (call-with-signal-handlers thunk)
+  "Call THUNK with the handlers for the signals that interrupt a build
+in place.  A signal that is being ignored is left that way."
+  (let ((saved '()))
+    (dynamic-wind
+      (lambda ()
+        (set! %interrupted #f)
+        (set! saved
+          (filter-map
+           (lambda (signum)
+             (let ((old (sigaction signum)))
+               (and (not (eqv? SIG_IGN (car old)))
+                    (begin
+                      (sigaction signum handle-signal)
+                      (cons signum old)))))
+           %signals)))
+      thunk
+      (lambda ()
+        (for-each (lambda (entry)
+                    (sigaction (car entry) (cadr entry) (cddr entry)))
+                  saved)))))
+
+(define (remove-interrupted-targets!)
+  "Remove the files of the nodes whose recipes were being run, if the
+recipes had got as far as writing them."
+  (unless %no-execution?
+    (for-each
+     (lambda (node)
+       (let ((name (node-get-name node)))
+         (when (and (file-exists? name)
+                    (regular-file? name)
+                    ;; The mtime of the node is from before its
+                    ;; recipes were run.  A file that they haven't
+                    ;; touched is as good as it ever was.
+                    (not (eqv? (compute-mtime name) (node-get-mtime node))))
+           (enqueue-output! 'err (format #f "Deleting file ~s~%" name))
+           (false-if-exception (delete-file name)))))
+     %running-nodes))
+  (flush-output!))
+
+(define (die-of-signal signum)
+  "Let the signal SIGNUM take its usual course."
+  (sigaction signum SIG_DFL)
+  (kill (getpid) signum)
+  ;; The signal is on its way.
+  (let loop ()
+    (sleep 1)
+    (loop)))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; THE SCHEDULER
 
 ;; The number of the current build.
@@ -1517,8 +1620,12 @@ built twice."
     (set! %starved '())
     (set! %running-jobs 0)
     (set! %pending-commands 0)
+    (set! %running-commands '())
+    (set! %running-nodes '())
     (when (>= %verbosity 3)
       (out "Begin building target ~a~A~a.~%~!" (lquo) root (rquo)))
+    (call-with-signal-handlers
+     (lambda ()
     (catch #t
       (lambda ()
         (when (undetermined? tree)
@@ -1544,13 +1651,24 @@ built twice."
         ;; background aren't.  Wait for them, so that they don't
         ;; outlive the build, and so that the news of their finishing
         ;; doesn't turn up in the middle of some later build.
+        (when (eq? key 'potato-make-interrupted)
+          ;; The commands have been sent the signal.  Wait for each
+          ;; of them here, and not by way of its helper thread, which
+          ;; would go on waiting for the output of any process that
+          ;; the command has left behind.
+          (for-each (lambda (entry)
+                      (false-if-exception (waitpid (cdr entry))))
+                    %running-commands)
+          (flush-output!)
+          (remove-interrupted-targets!)
+          (die-of-signal (car args)))
         (let drain ()
           (when (> %pending-commands 0)
             (set! %pending-commands
               (- %pending-commands (length (wait-for-events!))))
             (drain)))
         (flush-output!)
-        (apply throw key args)))
+        (apply throw key args)))))
     (flush-output!)
     (when (>= %verbosity 1)
       (out "~a~A~a: ~ACOMPLETE~A~%~!"

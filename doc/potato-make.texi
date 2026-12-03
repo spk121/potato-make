@@ -959,6 +959,37 @@ without its remaining prerequisites being considered, and the build
 stops.
 @end itemize
 
+@heading Interrupting a Build
+
+When a build is interrupted by one of the signals @code{SIGHUP},
+@code{SIGINT}, @code{SIGQUIT} or @code{SIGTERM}, as when
+@kbd{Control-C} is typed, Potato Make winds it up as POSIX
+@command{make} does.
+
+@itemize
+@item
+The signal is passed on to the commands that are running, and they are
+waited for.
+@item
+The file of each target whose recipes were being run is removed, and
+its name is reported on the standard error.  Such a file is probably
+incomplete, but it would look up to date to the next build.  A file
+that the recipes hadn't yet written to is left alone, and so are
+directories.  Nothing is removed with @option{--no-execution}.
+@item
+Then the signal takes its usual course, which is to end the process.
+@end itemize
+
+A signal that was being ignored when the build began, as
+@code{SIGHUP} is under @command{nohup}, goes on being ignored.
+
+The commands of recipes are run by a shell, and it is that shell that
+the signal is passed on to.  A program that the shell is running at
+the time is not sent the signal by Potato Make.  It does get one when
+the signal comes from the terminal, since @kbd{Control-C} goes to
+every process in the foreground, but after, say,
+@samp{kill -TERM}, it may carry on for a while on its own.
+
 @node Parallel Builds
 @chapter Parallel Builds
 
