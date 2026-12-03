@@ -505,6 +505,21 @@ if it doesn't raise one."
    (let ((result (execute #:exit? #f)))
      (list result (length (commands))))))
 
+(test-equal "A source that was passed over as a suffix source can still be a target."
+  ;; While "foo.a" is being looked at, "foo.b" is considered as a way
+  ;; to make it, and found wanting, since "foo.b" could only come from
+  ;; "foo.a" itself.  That mustn't count against "foo.b" later.
+  '(#t ("a-to-b foo.a"))
+  (in-temp-dir
+   (use-stub-system!)
+   (touch "foo.a" old)
+   (initialize quiet)
+   (-> ".a" ".b" (~ "a-to-b" $<))
+   (-> ".b" ".a" (~ "b-to-a" $<))
+   (: "all" '("foo.a" "foo.b"))
+   (let ((result (execute #:exit? #f)))
+     (list result (commands)))))
+
 (test-equal "Suffix rules that are each other's inverse don't form a cycle."
   '(#t ("a-to-b foo.a"))
   (in-temp-dir
@@ -993,6 +1008,22 @@ then fails."
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Parallel jobs
+;;
+;; Running commands in the background, collecting their output and
+;; passing signals on to them all need Guile 3.0.9 or later, with
+;; threads.  Without that, each command is run to completion before
+;; anything else is done, and the tests in this group and the next,
+;; which are about what happens while commands are running, are
+;; skipped.
+
+(define background-commands?
+  (begin
+    (use-real-system!)
+    ((@@ (potato rules) asynchronous-commands?))))
+
+(test-begin "background commands")
+(unless background-commands?
+  (test-skip (lambda (runner) #t)))
 
 (define (jobs n)
   (list "test" "--verbosity=0" (string-append "--jobs=" (number->string n))))
@@ -1063,6 +1094,24 @@ the same time as it is."
    (: "slow" '() "sleep 0.3; touch slow.done")
    (let ((result (execute #:exit? #f)))
      (list result (file-exists? "slow.done") (file-exists? "all.done")))))
+
+(test-equal "After a failure, a target that was waiting for a job slot isn't started."
+  ;; "extra" is waiting for a slot when "bad" fails and frees one.
+  '(#f #t #f)
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 2))
+   (: "all" '("bad" "branch") "touch all.done")
+   (: "branch" '("slow" "extra") "touch branch.done")
+   (: "bad" '() "sleep 0.1; false")
+   (: "slow" '() "sleep 0.4; touch slow.done")
+   (: "extra" '() "touch extra.done")
+   (let ((result (execute #:exit? #f)))
+     (list result
+           (file-exists? "slow.done")
+           (or (file-exists? "extra.done")
+               (file-exists? "branch.done")
+               (file-exists? "all.done"))))))
 
 (test-equal "With many jobs and -k, everything that can be built is built."
   '(#f #t #t #f)
@@ -1171,6 +1220,23 @@ the same time as it is."
        (list thrown finished? result
              (filter file-exists? '("p" "q" "boom")))))))
 
+(test-equal "An error doesn't lose track of commands that finished together."
+  ;; The commands of "a" and "b" both finish while the procedure of
+  ;; "c" keeps the build busy, so the news of both arrives at once.
+  ;; Then the next recipe of "a" raises an error.
+  '(kaboom #t)
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 3))
+   (: "all" '("a" "b" "c"))
+   (: "a" '() "sleep 0.1" (lambda () (throw 'kaboom)))
+   (: "b" '() "sleep 0.1; touch b.done")
+   (: "c" '() (lambda () (usleep 400000) #t))
+   (let ((thrown (catch 'kaboom
+                   (lambda () (execute #:exit? #f) #f)
+                   (lambda (key . args) key))))
+     (list thrown (file-exists? "b.done")))))
+
 (test-equal "A stand-in for the system procedure is called by the build itself."
   '(#t ("build a" "build b" "build all"))
   (in-temp-dir
@@ -1278,6 +1344,8 @@ done
            (file-exists? "out.txt")
            (file-exists? "after")
            (call-with-input-file "kept.txt" read-string)))))
+
+(test-end "background commands")
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Output

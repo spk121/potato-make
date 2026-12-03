@@ -337,6 +337,10 @@ the built-in rules, in the order they were defined."
   ;; How far this node is below the top-level target, by way of the
   ;; node that requested it first.  It indents the messages.
   (depth     node-get-depth node-set-depth!)
+  ;; True if a suffix rule that matches this node was passed over when
+  ;; the node was constructed, because of where the node was being
+  ;; constructed from.  Elsewhere, that rule might have applied.
+  (pruned    node-pruned? node-set-pruned!)
   )
 
 (define (using-target-rule? node)
@@ -658,6 +662,10 @@ newer than it is."
 ;; Each entry is a pair of a job and a boolean, which is true if the
 ;; command of the job succeeded.  Newest first.
 (define %event-queue '())
+;; The events that the controlling thread has taken out of the event
+;; queue and has yet to deal with.  Oldest first.  This one belongs to
+;; the controlling thread, and needs no mutex.
+(define %event-backlog '())
 
 (define (enqueue-output! kind text)
   "Queue TEXT to be written to the current output port, if KIND is
@@ -714,6 +722,19 @@ Only the controlling thread may call this."
       (if (null? events)
           (loop)
           events))))
+
+(define (next-event!)
+  "Wait until some command has finished, and return the event for it.
+Only the controlling thread may call this.
+
+The events are handed out one at a time, although they may arrive
+several at a time, so that when dealing with one of them goes wrong,
+the others are still there to be found by whoever tidies up."
+  (when (null? %event-backlog)
+    (set! %event-backlog (wait-for-events!)))
+  (let ((event (car %event-backlog)))
+    (set! %event-backlog (cdr %event-backlog))
+    event))
 
 (define (out spec . args)
   "Like (out SPEC ARGS ...), by way of the output queue.  Only
@@ -956,8 +977,10 @@ there."
                 (cond
                  ((asynchronous-commands?)
                   ;; To be continued, in 'command-finished!'.
-                  (set! %pending-commands (1+ %pending-commands))
                   (let ((pid (spawn-command! job command-or-result)))
+                    ;; Only now is there a helper thread that will
+                    ;; announce that the command has finished.
+                    (set! %pending-commands (1+ %pending-commands))
                     (when pid
                       (set! %running-commands
                         (cons (cons job pid) %running-commands)))))
@@ -1074,6 +1097,13 @@ file exists."
 ;;   error.
 ;; - A suffix rule whose source is in progress is not a candidate.
 ;; - A suffix rule is used at most once in a chain of suffix rules.
+;;
+;; Those last two depend on where a node is being constructed from,
+;; and yet there is only one node per name.  So when a source is
+;; looked at as a way to make something else, and it turns out to be
+;; unmakeable only because a suffix rule was passed over on those
+;; grounds, its node is forgotten rather than kept.  It is constructed
+;; afresh if it is ever wanted in its own right.
 ;;
 ;; PHASE 2: WALKING THE GRAPH
 ;;
@@ -1323,31 +1353,34 @@ list of names of the targets that led to this one, innermost first."
       (unless recipe-rule
         (for-each
          (lambda (rule)
-           (let ((targ (suffix-rule-get-target rule)))
-             ;; A given suffix rule is used only once in a chain of
-             ;; suffix rules.  Otherwise a rule with an empty target
-             ;; suffix, which matches every name, would recurse forever.
-             (when (and (string-suffix? targ name)
-                        (not (memq rule suffix-chain))
-                        ;; Nor may a suffix rule lead back to a target
-                        ;; that is still under construction, such as
-                        ;; when there are both ".a" -> ".b" and ".b" ->
-                        ;; ".a" rules.  Such a rule just doesn't apply.
-                        (not (eq? 'in-progress
-                                  (hash-ref nodes
-                                            (string-append
-                                             (string-drop-right
-                                              name (string-length targ))
-                                             (suffix-rule-get-source rule))))))
-               ;; For suffix rules, there will be exactly one child per
-               ;; rule and the name of the child is constructed from a
-               ;; suffix and the parent's name.
-               (let* ((src (suffix-rule-get-source rule))
-                      (targ-len (string-length targ))
-                      (prereq
-                       (string-append
-                        (string-drop-right name targ-len)
-                        src))
+           (let* ((targ (suffix-rule-get-target rule))
+                  (src (suffix-rule-get-source rule))
+                  ;; For suffix rules, there will be exactly one child
+                  ;; per rule and the name of the child is constructed
+                  ;; from a suffix and the parent's name.
+                  (prereq (and (string-suffix? targ name)
+                               (string-append
+                                (string-drop-right name (string-length targ))
+                                src))))
+             (cond
+              ((not prereq)
+               ;; This rule is for some other suffix.
+               #f)
+              ((or
+                ;; A given suffix rule is used only once in a chain of
+                ;; suffix rules.  Otherwise a rule with an empty target
+                ;; suffix, which matches every name, would recurse
+                ;; forever.
+                (memq rule suffix-chain)
+                ;; Nor may a suffix rule lead back to a target that is
+                ;; still under construction, such as when there are
+                ;; both ".a" -> ".b" and ".b" -> ".a" rules.
+                (eq? 'in-progress (hash-ref nodes prereq)))
+               ;; Such a rule just doesn't apply here.  It might, if
+               ;; this node were reached some other way.
+               (node-set-pruned! node #t))
+              (else
+               (let* ((fresh? (not (hash-ref nodes prereq)))
                       ;; Note the recursion here.
                       (child (create-node prereq nodes
                                           (cons rule suffix-chain)
@@ -1356,12 +1389,21 @@ list of names of the targets that led to this one, innermost first."
                  ;; can be made.  This is what lets a hand-written
                  ;; "foo.c" be used when there is also a ".y" -> ".c"
                  ;; rule, but no "foo.y".
-                 (unless (unbuildable? child)
+                 (cond
+                  ((not (unbuildable? child))
                    (node-set-rules! node (cons rule (node-get-rules node)))
                    (node-set-rule-type! node 'suffix)
                    (node-set-children! node
                                        (cons child
-                                             (node-get-children node))))))))
+                                             (node-get-children node))))
+                  ((and fresh? (node-pruned? child))
+                   ;; The source was only looked at to see if it could
+                   ;; be made, and the answer was no, but only because
+                   ;; of where it was looked at from.  Nothing refers
+                   ;; to its node.  Forget the node, so that the
+                   ;; question is asked afresh if the source is wanted
+                   ;; in its own right.
+                   (hash-remove! nodes prereq))))))))
          (suffix-rules-in-order))
 
         ;; The matching suffix rules were accumulated in reverse order.
@@ -1607,16 +1649,23 @@ running its recipes if need be."
   (set! %wake (append (node-get-waiters node) %wake))
   (node-set-waiters! node '()))
 
-(define (pump!)
+(define (pump! root)
   "Look again at the nodes that have reason to be looked at: first
 those that were waiting for a node that has since been decided, and
 then those that were waiting for a job slot, each in the order in
-which they started to wait."
+which they started to wait.
+
+Stop as soon as ROOT, the top-level target, is decided.  That may
+happen part of the way through, when a failure reaches it, and nothing
+more is to be started after that."
   (let loop ()
     (let ((nodes (append (reverse %wake) (reverse %starved))))
       (set! %wake '())
       (set! %starved '())
-      (for-each advance! nodes)
+      (for-each (lambda (node)
+                  (when (undetermined? root)
+                    (advance! node)))
+                nodes)
       ;; Advancing a node only ever uses up job slots, so the starved
       ;; ones can wait for the next job to finish.
       (unless (null? %wake)
@@ -1638,6 +1687,7 @@ built twice."
     (set! %pending-commands 0)
     (set! %running-commands '())
     (set! %running-nodes '())
+    (set! %event-backlog '())
     (when (>= %verbosity 3)
       (out "Begin building target ~a~A~a.~%~!" (lquo) root (rquo)))
     (call-with-signal-handlers
@@ -1650,12 +1700,11 @@ built twice."
           ;; Once the top-level target is decided, nothing more is
           ;; started.  The jobs that are running are left to finish.
           (when (undetermined? tree)
-            (pump!))
+            (pump! tree))
           (cond
            ((> %running-jobs 0)
-            (for-each (lambda (event)
-                        (command-finished! (car event) (cdr event) finish!))
-                      (wait-for-events!))
+            (let ((event (next-event!)))
+              (command-finished! (car event) (cdr event) finish!))
             (loop))
            ((undetermined? tree)
             (scm-error 'misc-error "build"
@@ -1680,8 +1729,8 @@ built twice."
           (die-of-signal (car args)))
         (let drain ()
           (when (> %pending-commands 0)
-            (set! %pending-commands
-              (- %pending-commands (length (wait-for-events!))))
+            (next-event!)
+            (set! %pending-commands (1- %pending-commands))
             (drain)))
         (flush-output!)
         (apply throw key args)))))
