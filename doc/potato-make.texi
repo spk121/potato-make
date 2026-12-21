@@ -1250,7 +1250,9 @@ reported and cause failure.
 
 @var{overrides} is an association list of makevar names and values;
 the original values and priorities are restored after the build.
-Use deferred makevar references in recipes to observe overrides.
+Use deferred makevar references in recipes to observe overrides.  If a
+makevar is not set when the rule is registered, use a thunk such as
+@code{(lambda () ($ CC))}; @code{($$ CC)} returns @code{#f} in that case.
 When supplied, @var{receiver} is a procedure called with a string
 containing the build's standard output and standard error, including
 source preparation errors.  The order of output from concurrent
@@ -1281,7 +1283,7 @@ Run the probe and evaluate only the success or failure branch, as with
 @example
 (use-modules (potato make) (potato try-compile))
 (initialize)
-(: "probe" '("probe.c") (~ ($$ CC) "-o" $@@ $<))
+(: "probe" '("probe.c") (~ (lambda () ($ CC)) "-o" $@@ $<))
 (define build-output "")
 (if-try-run ("probe"
              #:source "probe.c"

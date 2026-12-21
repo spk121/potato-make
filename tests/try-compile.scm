@@ -85,15 +85,17 @@
      (lambda args #f))
    (list (reference "VALUE" #f) (reference "NEW" #f))))
 
-(test-assert "Output redirection is restored when a recipe throws."
+(test-assert "Output is delivered and redirection restored when a recipe throws."
   (in-temp-dir
    (initialize quiet)
-   (: "probe" '() (lambda () (error "recipe failed")))
-   (catch #t
-     (lambda () (try-compile "probe" #:output (lambda (text) #f)))
-     (lambda args #f))
-   (: "next" '() #t)
-   (try-compile "next")))
+   (let ((output #f))
+     (: "probe" '() (lambda () (display "before error") (error "recipe failed")))
+     (catch #t
+       (lambda () (try-compile "probe" #:output (lambda (text) (set! output text))))
+       (lambda args #f))
+     (: "next" '() #t)
+     (and (string-contains output "before error")
+          (try-compile "next")))))
 
 (test-assert "A probe cannot be started from a running recipe."
   (in-temp-dir
@@ -144,12 +146,27 @@
                  #:environment '(("POTATO_PROBE_TEST" . "yes")))
         (not (getenv "POTATO_PROBE_TEST")))))
 
+(test-assert "Invalid environment entries do not leak earlier overrides."
+  (in-temp-dir
+   (initialize quiet)
+   (unsetenv "POTATO_PROBE_TEST")
+   (: "probe" '() #t)
+   (and (catch #t
+          (lambda ()
+            (try-run "probe" #:program "/bin/true"
+                     #:environment '(("POTATO_PROBE_TEST" . "yes")
+                                     ("INVALID=NAME" . "value")))
+            #f)
+          (lambda args #t))
+        (not (getenv "POTATO_PROBE_TEST")))))
+
 (when (zero? (system "command -v cc >/dev/null 2>&1"))
   (test-assert "Compile and run an actual C program."
     (in-temp-dir
      (initialize quiet)
-     (: "probe" '("probe.c") "cc -o probe probe.c")
+     (: "probe" '("probe.c") (~ (lambda () ($ CC)) "-o" $@ $<))
      (try-run "probe" #:source "probe.c"
+              #:makevars '(("CC" . "cc"))
               #:contents "int main(void) { return 0; }\n")))
   (test-assert "Invalid C fails compilation and captures compiler diagnostics."
     (in-temp-dir

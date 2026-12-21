@@ -28,7 +28,8 @@
       (let ((port (tmpfile))
             (stdout (dup 1))
             (stderr (dup 2))
-            (result #f))
+            (result #f)
+            (failure #f))
         (dynamic-wind
           (lambda () #t)
           (lambda ()
@@ -39,16 +40,22 @@
                 (dup2 (fileno port) 1)
                 (dup2 (fileno port) 2))
               (lambda ()
-                (set! result
-                      (with-output-to-port port
-                        (lambda ()
-                          (with-error-to-port port thunk)))))
+                (catch #t
+                  (lambda ()
+                    (set! result
+                          (with-output-to-port port
+                            (lambda ()
+                              (with-error-to-port port thunk)))))
+                  (lambda (key . args)
+                    (set! failure (cons key args)))))
               (lambda ()
                 (force-output port)
                 (dup2 stdout 1)
                 (dup2 stderr 2)))
             (seek port 0 SEEK_SET)
             (receiver (read-string port))
+            (when failure
+              (apply throw (car failure) (cdr failure)))
             result)
           (lambda ()
             (close stdout)
@@ -83,6 +90,17 @@
           (with-makevars makevars (lambda () (probe-build target)))))))
 
 (define (with-environment variables thunk)
+  (for-each
+   (lambda (entry)
+     (unless (and (pair? entry)
+                  (string? (car entry))
+                  (not (string-null? (car entry)))
+                  (not (string-index (car entry) #\=))
+                  (not (string-index (car entry) #\nul))
+                  (string? (cdr entry))
+                  (not (string-index (cdr entry) #\nul)))
+       (error "try-run: invalid environment entry" entry)))
+   variables)
   (let ((saved (map (lambda (entry) (cons (car entry) (getenv (car entry))))
                     variables)))
     (dynamic-wind
