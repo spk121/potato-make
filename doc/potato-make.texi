@@ -1163,6 +1163,7 @@ If the extension is a module, import it first.
 
 @menu
 * Configure Extension::         GNU-style installation directories.
+* Try Compile Extension::       Probe builds and programs.
 @end menu
 
 @node Configure Extension
@@ -1228,6 +1229,74 @@ the options above, which overrides the default for that directory.
 @var{name} is the name of the package, which is used in the default
 value of @code{docdir}.
 @end deffn
+
+@node Try Compile Extension
+@section Try Compile Extension
+
+The @code{(potato try-compile)} module builds existing target or suffix
+rules to test compiler features, without invoking @code{execute}.
+Call these probes after @code{initialize} and rule registration, but
+not from a recipe.  Paths are relative to the current working
+directory, normally the build directory.
+
+@deffn Procedure try-compile target [#:source file] [#:contents text] [#:copy-from file] [#:makevars overrides] [#:output receiver]
+Build @var{target} and return @code{#t} on success or @code{#f} on
+failure.  If @code{#:contents} is given, write its string, or the
+string returned by its zero-argument procedure, to @code{#:source}
+before building.  Alternatively, @code{#:copy-from} copies a
+project-relative file to @code{#:source}.  Specify at most one of
+@code{#:contents} and @code{#:copy-from}; source file errors are
+reported and cause failure.
+
+@var{overrides} is an association list of makevar names and values;
+the original values and priorities are restored after the build.
+Use deferred makevar references in recipes to observe overrides.
+When supplied, @var{receiver} is a procedure called with a string
+containing the build's standard output and standard error, including
+source preparation errors.  The order of output from concurrent
+processes is not guaranteed.  Ordinary exceptions in recipes or source
+generators propagate to the caller.
+
+Probes run even with @option{--no-execution} and do not inherit
+@option{--ignore-errors}.  Explicit recipe error modifiers still apply.
+The usual rule and timestamp semantics apply; use a distinct target for
+each probe or arrange for it to be rebuilt when necessary.
+@end deffn
+
+@deffn Procedure try-run target [#:program file] [#:arguments args] [#:environment variables] @dots{}
+Accept the same build options as @code{try-compile}.  After a successful
+build, execute @var{file} (default @var{target}) with the list of
+string arguments @var{args}, and return @code{#t} only if it exits with
+status zero.  @var{variables} is an association list of environment
+names and values, applied only while running the program.  The output
+receiver captures build output, not program output.
+@end deffn
+
+@deffn Syntax if-try-compile (target option @dots{}) consequent alternate
+@deffnx Syntax if-try-run (target option @dots{}) consequent alternate
+Run the probe and evaluate only the success or failure branch, as with
+@code{if}.
+@end deffn
+
+@example
+(use-modules (potato make) (potato try-compile))
+(initialize)
+(: "probe" '("probe.c") (~ ($$ CC) "-o" $@@ $<))
+(define build-output "")
+(if-try-run ("probe"
+             #:source "probe.c"
+             #:contents "int main(void) @{ return 0; @}\n"
+             #:makevars '(("CC" . "cc"))
+             #:environment '(("LD_LIBRARY_PATH" . "/opt/lib"))
+             #:output (lambda (text) (set! build-output text)))
+    (display "available\n")
+    (display "unavailable\n"))
+@end example
+
+Capturing output temporarily redirects the process's standard file
+descriptors, and environment overrides modify the process environment.
+Do not run probes concurrently with other threads that use these
+facilities.
 
 @node Text and File Name Functions
 @chapter Text and File Name Functions

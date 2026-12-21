@@ -25,6 +25,7 @@
            target-basename     $*
            prerequisites       $^ $$^
            build
+           probe-build
            string-compose         ~
            silent-compose         ~@
            always-execute-compose ~+
@@ -1671,7 +1672,31 @@ more is to be started after that."
       (unless (null? %wake)
         (loop)))))
 
+(define %build-active? #f)
+
+(define (probe-build root)
+  "Build ROOT as a probe, regardless of dry-run and global ignore-errors."
+  (when %build-active?
+    (error "probe-build cannot run inside a recipe"))
+  (let ((no-execution? %no-execution?)
+        (ignore-errors? %ignore-errors?))
+    (dynamic-wind
+      (lambda ()
+        (set! %no-execution? #f)
+        (set! %ignore-errors? #f))
+      (lambda () (build root))
+      (lambda ()
+        (set! %no-execution? no-execution?)
+        (set! %ignore-errors? ignore-errors?)))))
+
 (define* (build root #:optional (nodes (make-hash-table)))
+  (let ((was-active? %build-active?))
+    (dynamic-wind
+      (lambda () (set! %build-active? #t))
+      (lambda () (build-internal root nodes))
+      (lambda () (set! %build-active? was-active?)))))
+
+(define (build-internal root nodes)
   "Constructs the graph of <node> for the target ROOT, and executes
 the recipes therein.  This is where the magic happens.
 
