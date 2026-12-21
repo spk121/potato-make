@@ -6,9 +6,7 @@
   #:export (try-compile try-run if-try-compile if-try-run))
 
 (define (with-makevars overrides thunk)
-  (let ((saved (map (lambda (entry)
-                      (cons (car entry) (hash-ref %makevars (car entry))))
-                    overrides)))
+  (let ((saved (hash-map->list cons %makevars)))
     (dynamic-wind
       (lambda ()
         (for-each (lambda (entry)
@@ -16,10 +14,9 @@
                   overrides))
       thunk
       (lambda ()
+        (hash-clear! %makevars)
         (for-each (lambda (entry)
-                    (if (cdr entry)
-                        (hash-set! %makevars (car entry) (cdr entry))
-                        (hash-remove! %makevars (car entry))))
+                    (hash-set! %makevars (car entry) (cdr entry)))
                   saved)))))
 
 (define (with-captured-output receiver thunk)
@@ -49,9 +46,12 @@
                   (lambda (key . args)
                     (set! failure (cons key args)))))
               (lambda ()
-                (force-output port)
-                (dup2 stdout 1)
-                (dup2 stderr 2)))
+                (dynamic-wind
+                  (lambda () #t)
+                  (lambda () (force-output port))
+                  (lambda ()
+                    (dup2 stdout 1)
+                    (dup2 stderr 2)))))
             (seek port 0 SEEK_SET)
             (receiver (read-string port))
             (when failure

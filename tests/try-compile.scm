@@ -85,6 +85,32 @@
      (lambda args #f))
    (list (reference "VALUE" #f) (reference "NEW" #f))))
 
+(test-equal "Lazy makevars do not retain values from a probe."
+  '("temporary" "original")
+  (in-temp-dir
+   (initialize quiet)
+   (assign "MODE" "original")
+   (lazy-assign "FLAGS" (lambda () (reference "MODE" #f)))
+   (let ((seen #f))
+     (: "probe" '() (lambda () (set! seen (reference "FLAGS" #f)) #t))
+     (try-compile "probe" #:makevars '(("MODE" . "temporary")))
+     (list seen (reference "FLAGS" #f)))))
+
+(test-equal "Lazy makevars are restored when a probe throws."
+  '("temporary" "original")
+  (in-temp-dir
+   (initialize quiet)
+   (assign "MODE" "original")
+   (lazy-assign "FLAGS" (lambda () (reference "MODE" #f)))
+   (let ((seen #f))
+     (: "probe" '() (lambda ()
+                      (set! seen (reference "FLAGS" #f))
+                      (error "recipe failed")))
+     (catch #t
+       (lambda () (try-compile "probe" #:makevars '(("MODE" . "temporary"))))
+       (lambda args #f))
+     (list seen (reference "FLAGS" #f)))))
+
 (test-assert "Output is delivered and redirection restored when a recipe throws."
   (in-temp-dir
    (initialize quiet)
@@ -96,6 +122,35 @@
      (: "next" '() #t)
      (and (string-contains output "before error")
           (try-compile "next")))))
+
+(test-assert "Output descriptors are restored when capture flushing fails."
+  (let* ((module (resolve-module '(potato try-compile)))
+         (force-output-variable (module-variable module 'force-output))
+         (original-force-output (variable-ref force-output-variable))
+         (stdout (stat 1))
+         (stderr (stat 2))
+         (calls 0))
+    (dynamic-wind
+      (lambda ()
+        (variable-set! force-output-variable
+          (lambda (port)
+            (set! calls (+ calls 1))
+            (if (= calls 3)
+                (error "capture flush failed")
+                (original-force-output port)))))
+      (lambda ()
+        (and (catch 'misc-error
+               (lambda ()
+                 ((@@ (potato try-compile) with-captured-output)
+                  (lambda (text) #t) (lambda () #t))
+                 #f)
+               (lambda args #t))
+             (= calls 3)
+             (= (stat:dev stdout) (stat:dev (stat 1)))
+             (= (stat:ino stdout) (stat:ino (stat 1)))
+             (= (stat:dev stderr) (stat:dev (stat 2)))
+             (= (stat:ino stderr) (stat:ino (stat 2)))))
+      (lambda () (variable-set! force-output-variable original-force-output)))))
 
 (test-assert "A probe cannot be started from a running recipe."
   (in-temp-dir
