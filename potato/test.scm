@@ -15,6 +15,7 @@
 
 (define-module (potato test)
   #:use-module (ice-9 format)
+  #:use-module (ice-9 match)
   #:use-module (ice-9 regex)
   #:use-module (srfi srfi-1)
   #:use-module (srfi srfi-64)
@@ -27,6 +28,8 @@
             test-compile-error
             test-run
             test-run-equal
+            test-run-match
+            output-matches
             define-test-suite
             execute-tests
             run-test-module
@@ -141,6 +144,38 @@ build failed or the program did."
 (define (runs? target . options)
   (and (apply program-output target options) #t))
 
+(define (output-lines output)
+  "The lines of the string OUTPUT, without their newlines."
+  (if (string-null? output)
+      '()
+      (string-split (if (string-suffix? "\n" output)
+                        (string-drop-right output 1)
+                        output)
+                    #\newline)))
+
+(define (output-matches regexp)
+  "Returns a predicate for use in the patterns of test-run-match.  It
+is true of a line that matches the regular expression REGEXP, and of a
+list of lines if any of them does."
+  (let ((rx (make-regexp regexp)))
+    (lambda (obj)
+      (cond
+       ((string? obj) (->bool (regexp-exec rx obj)))
+       ((list? obj) (any (lambda (line) (->bool (regexp-exec rx line))) obj))
+       (else #f)))))
+
+(define (output-satisfies? matches? pattern target . options)
+  "True if TARGET can be built and run, and MATCHES? is true of the
+lines that it writes.  PATTERN is only for the report."
+  (let ((output (apply program-output target options)))
+    (and output
+         (or (matches? (output-lines output))
+             (begin
+               (note! 'reason
+                      (format #f "The program output doesn't match ~s."
+                              pattern))
+               #f)))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; ASSERTIONS
 
@@ -196,6 +231,23 @@ build failed or the program did."
          #'(test-equal test-name expected
              (at-location-of form
                (program-output target option ...))))))))
+
+;; (test-run-match NAME PATTERN TARGET OPTION ...): like test-run, and
+;; the list of the lines that the program writes matches PATTERN, which
+;; is a pattern of (ice-9 match).
+(define-syntax test-run-match
+  (lambda (stx)
+    (syntax-case stx ()
+      ((_ test-name pattern target option ...)
+       (with-syntax ((form stx))
+         #'(test-assert test-name
+             (at-location-of form
+               (output-satisfies? (lambda (lines)
+                                    (match lines
+                                      (pattern #t)
+                                      (_ #f)))
+                                  'pattern
+                                  target option ...))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; TEST RUNNER

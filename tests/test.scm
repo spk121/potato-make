@@ -150,6 +150,42 @@ passed and its output."
           (not (passed? bad))
           (output-has? bad "expected: \"hi\\n\"" "actual: \"bye\\n\"")))))
 
+(define-syntax-rule (match-run pattern contents)
+  ;; Match the output of a shell script against PATTERN.
+  (in-temp-dir
+   (init)
+   (: "probe" '("probe.in") "echo building" script)
+   (run-tests (test-run-match "says" pattern "probe" #:source "probe.in"
+                              #:contents contents))))
+
+(test-assert "test-run-match matches the lines of the output."
+  (and-map passed?
+           (list (match-run ("one" "two") "echo one; echo two")
+                 (match-run ("one" "two") "echo one; printf two")
+                 (match-run ("one" _ ...) "echo one; echo two; echo three")
+                 (match-run (_ ... "three") "echo one; echo two; echo three")
+                 (match-run ("" "one") "echo; echo one")
+                 (match-run () ":")
+                 (match-run (or ("a") ("b")) "echo b")
+                 (match-run ((= string->number (? even?))) "echo 42"))))
+
+(test-assert "output-matches is for a line or for any of the lines."
+  (and (passed? (match-run ("name" (? (output-matches "^v[0-9.]+$")))
+                           "echo name; echo v1.2"))
+       (passed? (match-run (? (output-matches "^v[0-9.]+$"))
+                           "echo name; echo v1.2; echo more"))
+       (not (passed? (match-run (? (output-matches "^v")) "echo name")))
+       (not (passed? (match-run (? (output-matches "^v")) ":")))))
+
+(test-assert "A failed test-run-match shows the pattern and the output."
+  (let ((result (match-run ("one" _) "echo one")))
+    (and (not (passed? result))
+         (output-has? result "tests/test.scm:" "doesn't match (\"one\" _)"
+                      "program output:\n    one"))))
+
+(test-assert "test-run-match fails if the program does."
+  (not (passed? (match-run ("one") "echo one; exit 1"))))
+
 ;;;;;;;;;;;;;;;;
 ;; Stale targets
 

@@ -1360,8 +1360,8 @@ Then @code{./makefile.scm check} builds @code{all}, and runs the tests.
 
 Each of these is a single test, like @code{test-assert}, and may be used
 wherever SRFI-64 allows one.  @var{name} is a string.  @var{target} and
-the @var{option}s are those of @code{try-compile} or, for the last two,
-@code{try-run}.  @xref{Try Compile Extension}.  An exception, in a
+the @var{option}s are those of @code{try-compile} or, for those that run
+the program, @code{try-run}.  @xref{Try Compile Extension}.  An exception, in a
 recipe for example, makes the test fail.
 
 @deffn Syntax test-compile name target option @dots{}
@@ -1384,6 +1384,32 @@ Like @code{test-run}, but the program must also write exactly the string
 @var{expected} to its standard output and standard error, taken
 together.
 @end deffn
+
+@deffn Syntax test-run-match name pattern target option @dots{}
+Like @code{test-run}, but the output of the program, as a list of lines
+without their newlines, must also match @var{pattern}.  This is a
+pattern of the @code{(ice-9 match)} module.  @xref{Pattern Matching,,,
+guile, GNU Guile Reference Manual}.  It is less brittle than
+@code{test-run-equal}, since the pattern only has to mention what
+matters.
+@end deffn
+
+@deffn Procedure output-matches regexp
+Return a predicate for use in such a pattern.  It is true of a line that
+matches the regular expression @var{regexp}, and of a list of lines if
+any one of them matches.
+@end deffn
+
+@example
+;; The first line is "ready".  Others may follow.
+(test-run-match "starts" ("ready" _ ...) "probe")
+;; There are two lines, and the second is an even number.
+(test-run-match "counts" (_ (= string->number (? even?))) "probe")
+;; The second line is a version number.
+(test-run-match "version" (_ (? (output-matches "^[0-9.]+$"))) "probe")
+;; Some line mentions threads.
+(test-run-match "threads" (? (output-matches "threads")) "probe")
+@end example
 
 These also accept the option @code{#:fresh?}.  If it is true, the file
 @var{target} is deleted before the build, so that the test can't pass
