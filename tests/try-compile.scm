@@ -215,6 +215,18 @@
           (lambda args #t))
         (not (getenv "POTATO_PROBE_TEST")))))
 
+(test-equal "Whatever is made from a source that was just written is made again."
+  "new"
+  (in-temp-dir
+   (initialize quiet)
+   ;; By their time stamps, these are up to date.
+   (touch "probe.o" 4000000000 "old")
+   (touch "probe" 4000000001 "old")
+   (-> ".c" ".o" (~ "cp" $< $@))
+   (: "probe" '("probe.o") (~ "cp" $< $@))
+   (try-compile "probe" #:source "./probe.c" #:contents "new")
+   (call-with-input-file "probe" read-string)))
+
 (when (zero? (system "command -v cc >/dev/null 2>&1"))
   (test-assert "Compile and run an actual C program."
     (in-temp-dir

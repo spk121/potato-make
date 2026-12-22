@@ -22,6 +22,7 @@ SOURCES = \
   potato/make.scm \
   potato/configure.scm \
   potato/try-compile.scm \
+  potato/test.scm \
   potato/lib.scm
 
 dist_pkgguilesite_DATA = $(SOURCES)
@@ -51,6 +52,7 @@ potato/rules.go: potato/makevars.go
 potato/make.go: potato/rules.go
 potato/configure.go: potato/make.go
 potato/try-compile.go: potato/rules.go
+potato/test.go: potato/make.go potato/try-compile.go
 potato/lib.go: potato/makevars.go
 
 # Install the compiled files after the sources, so that their
@@ -87,6 +89,7 @@ TESTS = \
   tests/make.scm \
   tests/configure.scm \
   tests/try-compile.scm \
+  tests/test.scm \
   tests/lib.scm \
   tests/examples.scm
 

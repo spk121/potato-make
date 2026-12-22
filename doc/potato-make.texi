@@ -1030,6 +1030,9 @@ started and no output is shown, although commands that are already
 running carry on.  So a procedure recipe can safely change the
 variables of the script, but it should be quick.
 
+Rules made by @code{test-rule} never run at the same time as each other.
+@xref{Test Extension}.
+
 The top-level targets are built one after the other.  To build
 several things together, make them the prerequisites of one target.
 
@@ -1164,6 +1167,7 @@ If the extension is a module, import it first.
 @menu
 * Configure Extension::         GNU-style installation directories.
 * Try Compile Extension::       Probe builds and programs.
+* Test Extension::              Compilation tests with SRFI-64.
 @end menu
 
 @node Configure Extension
@@ -1261,8 +1265,10 @@ generators propagate to the caller.
 
 Probes run even with @option{--no-execution} and do not inherit
 @option{--ignore-errors}.  Explicit recipe error modifiers still apply.
-The usual rule and timestamp semantics apply; use a distinct target for
-each probe or arrange for it to be rebuilt when necessary.
+Whatever is made from a source that the probe has written is made again,
+regardless of timestamps.  Otherwise, the usual rule and timestamp
+semantics apply; use a distinct target for each probe or arrange for it
+to be rebuilt when necessary.
 @end deffn
 
 @deffn Procedure try-run target [#:program file] [#:arguments args] [#:environment variables] @dots{}
@@ -1299,6 +1305,207 @@ Capturing output temporarily redirects the process's standard file
 descriptors, and environment overrides modify the process environment.
 Do not run probes concurrently with other threads that use these
 facilities.
+
+@node Test Extension
+@section Test Extension
+
+The @code{(potato test)} module is for writing compilation tests: tests
+of what does and doesn't compile, and of what the compiled programs do.
+It combines the rules of a build script, the probes of
+@code{(potato try-compile)}, and the test framework SRFI-64, which comes
+with Guile.  It also exports everything that those last two modules
+export, so there is no need to import them as well.
+
+The tests are best kept in a module of their own, here in the file
+@file{build/compile-tests.scm}:
+
+@example
+(define-module (build compile-tests)
+  #:use-module (potato make)
+  #:use-module (potato test)
+  #:export (language-tests))
+
+(define-test-suite language-tests "language"
+  (-> ".c" ".o" (~ ($ CC) (lambda () ($ CFLAGS)) "-c" "-o" $@@ $<))
+  (: "probe" '("probe.o") (~ ($ CC) "-o" $@@ $<))
+
+  (test-compile "has stdint.h" "probe.o"
+    #:source "probe.c"
+    #:contents "#include <stdint.h>\nuint8_t x;\n")
+  (test-compile-error "implicit declarations are errors" "probe.o"
+    #:source "probe.c"
+    #:contents "int f(void) @{ return g(); @}\n"
+    #:makevars '(("CFLAGS" . "-Werror=implicit-function-declaration"))
+    #:diagnostic "implicit declaration")
+  (test-run-equal "prints" "42\n" "probe"
+    #:source "probe.c"
+    #:contents "#include <stdio.h>
+int main(void) @{ puts(\"42\"); return 0; @}\n"))
+@end example
+
+@noindent
+The build script has a rule to run them:
+
+@example
+(add-to-load-path (getcwd))
+(use-modules (potato make) (potato test))
+(initialize)
+(:= CC "cc")
+(: "all" '("hello"))
+@dots{}
+(test-rule "check" '("all") '(build compile-tests)
+           #:makevars '("CC"))
+(execute)
+@end example
+
+@noindent
+Then @code{./makefile.scm check} builds @code{all}, and runs the tests.
+
+@subheading Assertions
+
+Each of these is a single test, like @code{test-assert}, and may be used
+wherever SRFI-64 allows one.  @var{name} is a string.  @var{target} and
+the @var{option}s are those of @code{try-compile} or, for those that run
+the program, @code{try-run}.  @xref{Try Compile Extension}.  An exception, in a
+recipe for example, makes the test fail.
+
+@deffn Syntax test-compile name target option @dots{}
+Pass if @var{target} can be built.
+@end deffn
+
+@deffn Syntax test-compile-error name target [#:diagnostic regexp] option @dots{}
+Pass if a recipe fails when @var{target} is built and, if @var{regexp}
+is given, the output of the build matches that regular expression.  It
+isn't enough for the build to fail for some other reason, such as a
+missing rule or a missing prerequisite.
+@end deffn
+
+@deffn Syntax test-run name target option @dots{}
+Pass if @var{target} can be built and then runs successfully.
+@end deffn
+
+@deffn Syntax test-run-equal name expected target option @dots{}
+Like @code{test-run}, but the program must also write exactly the string
+@var{expected} to its standard output and standard error, taken
+together.
+@end deffn
+
+@deffn Syntax test-run-match name pattern target option @dots{}
+Like @code{test-run}, but the output of the program, as a list of lines
+without their newlines, must also match @var{pattern}.  This is a
+pattern of the @code{(ice-9 match)} module.  @xref{Pattern Matching,,,
+guile, GNU Guile Reference Manual}.  It is less brittle than
+@code{test-run-equal}, since the pattern only has to mention what
+matters.
+@end deffn
+
+@deffn Procedure output-matches regexp
+Return a predicate for use in such a pattern.  It is true of a line that
+matches the regular expression @var{regexp}, and of a list of lines if
+any one of them matches.
+@end deffn
+
+@example
+;; The first line is "ready".  Others may follow.
+(test-run-match "starts" ("ready" _ ...) "probe")
+;; There are two lines, and the second is an even number.
+(test-run-match "counts" (_ (= string->number (? even?))) "probe")
+;; The second line is a version number.
+(test-run-match "version" (_ (? (output-matches "^[0-9.]+$"))) "probe")
+;; Some line mentions threads.
+(test-run-match "threads" (? (output-matches "threads")) "probe")
+@end example
+
+These also accept the option @code{#:fresh?}.  If it is true, the file
+@var{target} is deleted before the build, so that the test can't pass
+because of a file that was left behind.  That is the default when
+@code{#:contents} or @code{#:copy-from} is given.  Otherwise, the
+default is false, and a target that is up to date is not built again,
+even if @code{#:makevars} differ.
+
+The messages about the build, such as the commands that are run, are kept
+apart from the output of the recipes.  They are shown when a test fails,
+but @code{#:diagnostic} isn't looked for in them, and a receiver given
+with @code{#:output} doesn't receive them.  The receiver is called once
+the probe is over.
+
+To leave out tests that make no sense on some system, use the features
+of SRFI-64, such as @code{test-skip}, perhaps with
+@code{if-try-compile}.
+
+@subheading Suites
+
+@deffn Syntax define-test-suite variable name body @dots{}
+Define @var{variable} as a test suite: a procedure of no arguments that
+evaluates @var{body} as a SRFI-64 test group called @var{name}, and
+returns @code{#t} if no test in it failed.  A suite that is called from
+the body of another becomes a group in it.
+
+@var{body} may register rules as well as contain tests.  A module of
+tests should register its rules there, and not at its top level, since
+@code{initialize} forgets all rules that were registered before.  The
+rules and makevars that are set in @var{body} are forgotten at the end of
+it.  For rules that several suites have in common, call a procedure that
+registers them from each.
+@end deffn
+
+@deffn Procedure execute-tests suites [#:exit? exit?] [#:runner-factory factory]
+Run @var{suites}, a suite or a list of suites.  Then, like
+@code{execute}, exit with a status of zero if no test failed, and of one
+otherwise.  If @var{exit?} is false, return @code{#t} or @code{#f}
+instead.  Each suite has a test runner of its own, which is made by
+calling @var{factory}; the default is @code{potato-test-runner}.
+
+Call this after @code{initialize}.  It can be used in a script that only
+runs tests, or in a build script ahead of @code{execute}, but, since a
+probe can't be run from a recipe, not in a recipe.
+@end deffn
+
+@deffn Procedure potato-test-runner
+Return a new SRFI-64 test runner that prints a line for each test, and a
+summary.  For a test that failed, it also prints where the test is, and
+the output of the build and of the program.  With
+@option{--verbosity=0}, only failures are printed.  Unlike the usual
+test runner of SRFI-64, it doesn't write a log file.
+@end deffn
+
+@subheading Test Rules
+
+@deffn Procedure test-rule target prerequisites suite [#:makevars makevars] [#:arguments arguments]
+Register a target rule for @var{target} that, once @var{prerequisites}
+have been built, runs tests.  @var{target} fails if a test does.
+
+@var{suite} is either the name of a module, such as
+@code{'(build compile-tests)}, or the file name of a script.  All suites
+that the module exports are run, in the order they were defined.  A
+script has to call @code{initialize} and @code{execute-tests} itself.
+
+The tests are run in another Guile process, which has the same load path
+as the build script but none of its rules.  Of the makevars, it is given
+those that were set on the command line and those in @var{makevars}, a
+list in which each element is either the name of a makevar or a pair of
+a name and a value.  Unless it is given in such a pair, the value is the
+one that the makevar has in the build script.  The tests receive them as
+if from the command line, so an assignment in the tests overrides them,
+unless @option{--elevate-environment} is among the @var{arguments}.
+@xref{Makevars}.
+@var{arguments} is a list of further command-line options, such as
+@option{--builtins}.  The verbosity and the use of colors are passed on.
+
+The program that is run is the value of the makevar @code{GUILE}, or
+else of the environment variable @env{GUILE}, or else @command{guile}.
+
+Test rules always run one at a time, even with @option{--jobs}, because
+the probes of different suites may create files with the same names.
+Other targets may still be built while a test rule runs, so the files of
+a probe should not be those of an ordinary target.
+@end deffn
+
+@deffn Procedure run-test-module name [arguments]
+Import the module @var{name}, call @code{initialize} with
+@var{arguments} or else with the command line, run all suites that the
+module exports, and exit.  This is what the recipe of a test rule calls.
+@end deffn
 
 @node Text and File Name Functions
 @chapter Text and File Name Functions

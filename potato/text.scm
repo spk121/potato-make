@@ -10,7 +10,14 @@
             rquo
             color?
             unicode?
-            initialize-text))
+            initialize-text
+            message-receiver))
+
+;; If this is a procedure, it is called with the text of each message
+;; about the progress of a build, such as a command that is about to be
+;; run, instead of the message being written to the standard output.
+;; This tells messages apart from the output of the recipes.
+(define message-receiver (make-parameter #f))
 
 ;; Whether to use colors, and whether to use characters outside of
 ;; ASCII, is decided separately for the standard output and for the

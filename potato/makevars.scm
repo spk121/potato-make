@@ -6,6 +6,7 @@
   #:use-module (potato text)
   #:export (initialize-makevars
             %makevars
+            command-line-makevars
             %elevate-environment?
             lazy-assign    ?=
             assign         :=
@@ -27,6 +28,14 @@
 (define %ascii? #f)
 (define %makevars (make-hash-table))
 (define %elevate-environment? #f)
+;; The names of the makevars that were set on the command line, even if
+;; the script has set them since.
+(define %command-line-keys '())
+
+(define (command-line-makevars)
+  "The names of the makevars that were set on the command line."
+  %command-line-keys)
+
 (define %strict #f)
 (define %verbose? #t)
 (define (debug spec . args)
@@ -86,6 +95,8 @@ here are expected to be a list of key / val string pairs."
            (val (cdr entry)))
        (unless (or (string=? key "SHELL")
                    (string=? key "MAKEFLAGS"))
+         (set! %command-line-keys
+           (cons key (delete key %command-line-keys)))
          (makevars-set key val 2))))
    keyvals))
 
@@ -173,9 +184,10 @@ the key, the value, and where the value came from."
                              priority))))
 
 (define (print-makevar key)
-  (display "Var:  ")
-  (display (makevar->string key (hash-ref %makevars key)))
-  (newline))
+  ((or (message-receiver) display)
+   (string-append "Var:  "
+                  (makevar->string key (hash-ref %makevars key))
+                  "\n")))
 
 (define (dump-makevars)
   "Write out a list of the current makevars."
@@ -202,6 +214,7 @@ the key, the value, and where the value came from."
                              ascii?)
   (set! %elevate-environment? elevate-environment?)
   (hash-clear! %makevars)
+  (set! %command-line-keys '())
   (set! %strict strict?)
   (set! %verbose? (= verbosity 3))
   (set! %ascii? ascii?)

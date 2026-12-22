@@ -4,6 +4,7 @@
 ;;; to exercise the timestamp logic and the dependency tree.
 
 (use-modules (potato make)
+             ((potato rules) #:select (serial-recipe))
              (ice-9 rdelim)
              (srfi srfi-1)
              (srfi srfi-64)
@@ -1043,6 +1044,38 @@ the same time as it is."
    (: "all" '("a" "b"))
    (: "a" '() (rendezvous "a" "b"))
    (: "b" '() (rendezvous "b" "a"))
+   (execute #:exit? #f)))
+
+(test-assert "Serial recipes never run at the same time."
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 3))
+   (let ((alone "mkdir busy && sleep 0.2 && rmdir busy"))
+     (: "all" '("a" "b" "c"))
+     (: "a" '() (serial-recipe (~ alone)))
+     (: "b" '() (serial-recipe (~ alone)))
+     (: "c" '() (serial-recipe (~ alone))))
+   (execute #:exit? #f)))
+
+(test-assert "Serial recipes of a suffix rule don't, either."
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 2))
+   (touch "a.in")
+   (touch "b.in")
+   (: "all" '("a.out" "b.out"))
+   (-> ".in" ".out"
+       (serial-recipe (~ "mkdir busy && sleep 0.2 && rmdir busy")))
+   (execute #:exit? #f)))
+
+(test-assert "Other recipes do run at the same time as a serial one."
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 2))
+   (: "all" '("a" "b" "c"))
+   (: "a" '() (serial-recipe (~ (rendezvous "a" "c"))))
+   (: "b" '() (serial-recipe (~ "true")))
+   (: "c" '() (rendezvous "c" "a"))
    (execute #:exit? #f)))
 
 (test-assert "With one job, they are not."

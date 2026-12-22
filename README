@@ -75,6 +75,8 @@ Source Layout
     makevars.scm  Makevar hash table and accessors.
     builtins.scm  Built-in makevars.
     configure.scm Extension for GNU-style install directory options.
+    try-compile.scm Extension for probing what compiles and runs.
+    test.scm      Extension for compilation tests with SRFI-64.
     lib.scm       Text and file name functions.
     text.scm      Terminal output helpers (color, Unicode).
     exceptions.scm Custom exception types.
