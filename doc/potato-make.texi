@@ -1485,8 +1485,10 @@ as the build script but none of its rules.  Of the makevars, it is given
 those that were set on the command line and those in @var{makevars}, a
 list in which each element is either the name of a makevar or a pair of
 a name and a value.  Unless it is given in such a pair, the value is the
-one that the makevar has in the build script.  They take precedence over
-assignments in the tests.
+one that the makevar has in the build script.  The tests receive them as
+if from the command line, so an assignment in the tests overrides them,
+unless @option{--elevate-environment} is among the @var{arguments}.
+@xref{Makevars}.
 @var{arguments} is a list of further command-line options, such as
 @option{--builtins}.  The verbosity and the use of colors are passed on.
 
