@@ -11,7 +11,7 @@ Unreleased
     SRFI-64.  It has assertions such as test-compile and test-run,
     test suites, a test runner that shows the output of the compiler
     when a test fails, and test-rule, which runs suites as part of a
-    build.
+    build.  Test rules run one at a time, even in a parallel build.
 
 Version 1.0.2
 =============

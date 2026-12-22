@@ -1030,6 +1030,9 @@ started and no output is shown, although commands that are already
 running carry on.  So a procedure recipe can safely change the
 variables of the script, but it should be quick.
 
+Rules made by @code{test-rule} never run at the same time as each other.
+@xref{Test Extension}.
+
 The top-level targets are built one after the other.  To build
 several things together, make them the prerequisites of one target.
 
@@ -1478,8 +1481,10 @@ a name and a value.  They take precedence over assignments in the tests.
 The program that is run is the value of the makevar @code{GUILE}, or
 else of the environment variable @env{GUILE}, or else @command{guile}.
 
-With @option{--jobs}, several test rules may run at the same time.  Give
-the files of their probes different names in that case.
+Test rules always run one at a time, even with @option{--jobs}, because
+the probes of different suites may create files with the same names.
+Other targets may still be built while a test rule runs, so the files of
+a probe should not be those of an ordinary target.
 @end deffn
 
 @deffn Procedure run-test-module name [arguments]

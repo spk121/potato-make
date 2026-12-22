@@ -349,7 +349,27 @@ passed and its output."
    (write-project)
    (equal? '(0 "") (run-script "--verbosity=0" "check-script"))))
 
-(test-assert "Tests can run in parallel, and not at all."
+(test-assert "Test rules run one at a time, whatever the number of jobs."
+  (in-temp-dir
+   (touch "makefile.scm" #f "
+(use-modules (potato make) (potato test))
+(initialize)
+(: \"checks\" '(\"one\" \"two\") #t)
+(test-rule \"one\" '() \"tests.scm\")
+(test-rule \"two\" '() \"tests.scm\")
+(execute)
+")
+   (touch "tests.scm" #f "
+(use-modules (potato make) (potato test))
+(initialize)
+(define-test-suite suite \"alone\"
+  (test-assert \"nobody else is here\"
+    (begin (mkdir \"busy\") (usleep 500000) (rmdir \"busy\") #t)))
+(execute-tests suite)
+")
+   (eqv? 0 (car (run-script "--jobs=2" "checks")))))
+
+(test-assert "Tests can be part of a parallel build, or not run at all."
   (in-temp-dir
    (write-project)
    (and (eqv? 0 (car (run-script "--jobs=2" "checks" "MODE=good")))

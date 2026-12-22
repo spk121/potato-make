@@ -33,6 +33,7 @@
            always-execute-compose ~+
            continue-on-error-compose ~k
            ignore-error-compose   ~-
+           serial-recipe
            ))
 
 
@@ -149,6 +150,13 @@ it is evaluated."
   (cons 'continue-on-error (apply base-compose args)))
 
 (define ~k continue-on-error-compose)
+
+(define (serial-recipe recipe)
+  "Mark RECIPE, which was made by one of the compose helpers, as one that
+must not run at the same time as any other recipe marked so.  Returns
+RECIPE."
+  (set-procedure-property! (cdr recipe) 'potato-serial #t)
+  recipe)
 
 (define (regular-file? filename)
   (unless (string? filename)
@@ -869,6 +877,19 @@ command, or #f if it couldn't be started."
   "True if another job may be started."
   (< %running-jobs %jobs))
 
+(define (serial-node? node)
+  "True if NODE has a target rule with a serial recipe."
+  (and (using-target-rule? node)
+       (any (lambda (recipe)
+              (and (procedure? (cdr recipe))
+                   (procedure-property (cdr recipe) 'potato-serial)))
+            (target-rule-get-recipes (car (node-get-rules node))))))
+
+(define (must-wait-its-turn? node)
+  "True if NODE has a serial recipe, and so does a running job."
+  (and (serial-node? node)
+       (any serial-node? %running-nodes)))
+
 (define (save-automatic-variables)
   (list target-name target-basename prerequisites
         primary-prerequisite newer-prerequisites))
@@ -1198,6 +1219,10 @@ file exists."
 ;; more slots, the prerequisites of a target are built together, and
 ;; they may finish in any order.  Either way, the recipes of a node
 ;; are not run until its children are done.
+;;
+;; Recipes may be marked as serial, as those that run tests are.  A
+;; node that has one is set aside, too, while the job of another such
+;; node is running, even if there is a free slot.
 ;;
 ;; Only the controlling thread, the one that called 'build', looks at
 ;; the graph, runs recipes that are procedures, and writes to the
@@ -1647,6 +1672,11 @@ running its recipes if need be."
     (finish! node))
    ((not (slot-available?))
     (say node "Target file ~A is waiting for a job slot.")
+    (starve! node))
+   ((must-wait-its-turn? node)
+    ;; Another job is running, and when it finishes, the starved nodes
+    ;; are looked at again.
+    (say node "Target file ~A is waiting for another serial target.")
     (starve! node))
    (else
     (say node "Target file ~A is not up to date.")

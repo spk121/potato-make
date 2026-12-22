@@ -500,7 +500,8 @@ value."
 (define* (test-rule target prerequisites suite
                     #:key (makevars '()) (arguments '()))
   "Register a target rule that runs tests when TARGET is built, once
-PREREQUISITES have been.  TARGET fails if any test does.
+PREREQUISITES have been.  TARGET fails if any test does.  Test rules
+never run at the same time as each other, however many jobs there are.
 
 SUITE is the name of a module that exports test suites, such as
 '(build compile-tests), or the file name of a script that calls
@@ -513,5 +514,8 @@ value.  ARGUMENTS is a list of further command-line options for it."
     (scm-error 'wrong-type-arg "test-rule"
                "Not a script or a module name: ~S" (list suite) #f))
   (target-rule target prerequisites
-               (string-compose
-                (lambda () (test-command suite makevars arguments)))))
+               ;; The probes of different suites may well use the same
+               ;; files, so only one test rule may run at a time.
+               (serial-recipe
+                (string-compose
+                 (lambda () (test-command suite makevars arguments))))))
