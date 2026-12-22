@@ -1265,8 +1265,10 @@ generators propagate to the caller.
 
 Probes run even with @option{--no-execution} and do not inherit
 @option{--ignore-errors}.  Explicit recipe error modifiers still apply.
-The usual rule and timestamp semantics apply; use a distinct target for
-each probe or arrange for it to be rebuilt when necessary.
+Whatever is made from a source that the probe has written is made again,
+regardless of timestamps.  Otherwise, the usual rule and timestamp
+semantics apply; use a distinct target for each probe or arrange for it
+to be rebuilt when necessary.
 @end deffn
 
 @deffn Procedure try-run target [#:program file] [#:arguments args] [#:environment variables] @dots{}
@@ -1419,8 +1421,13 @@ These also accept the option @code{#:fresh?}.  If it is true, the file
 because of a file that was left behind.  That is the default when
 @code{#:contents} or @code{#:copy-from} is given.  Otherwise, the
 default is false, and a target that is up to date is not built again,
-even if @code{#:makevars} differ.  Only @var{target} itself is deleted,
-and not its prerequisites.
+even if @code{#:makevars} differ.
+
+The messages about the build, such as the commands that are run, are kept
+apart from the output of the recipes.  They are shown when a test fails,
+but @code{#:diagnostic} isn't looked for in them, and a receiver given
+with @code{#:output} doesn't receive them.  The receiver is called once
+the probe is over.
 
 To leave out tests that make no sense on some system, use the features
 of SRFI-64, such as @code{test-skip}, perhaps with
@@ -1436,7 +1443,10 @@ the body of another becomes a group in it.
 
 @var{body} may register rules as well as contain tests.  A module of
 tests should register its rules there, and not at its top level, since
-@code{initialize} forgets all rules that were registered before.
+@code{initialize} forgets all rules that were registered before.  The
+rules and makevars that are set in @var{body} are forgotten at the end of
+it.  For rules that several suites have in common, call a procedure that
+registers them from each.
 @end deffn
 
 @deffn Procedure execute-tests suites [#:exit? exit?] [#:runner-factory factory]
@@ -1474,7 +1484,9 @@ The tests are run in another Guile process, which has the same load path
 as the build script but none of its rules.  Of the makevars, it is given
 those that were set on the command line and those in @var{makevars}, a
 list in which each element is either the name of a makevar or a pair of
-a name and a value.  They take precedence over assignments in the tests.
+a name and a value.  Unless it is given in such a pair, the value is the
+one that the makevar has in the build script.  They take precedence over
+assignments in the tests.
 @var{arguments} is a list of further command-line options, such as
 @option{--builtins}.  The verbosity and the use of colors are passed on.
 

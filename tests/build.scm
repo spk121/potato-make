@@ -1057,6 +1057,17 @@ the same time as it is."
      (: "c" '() (serial-recipe (~ alone))))
    (execute #:exit? #f)))
 
+(test-assert "Serial recipes of a suffix rule don't, either."
+  (in-temp-dir
+   (use-real-system!)
+   (initialize (jobs 2))
+   (touch "a.in")
+   (touch "b.in")
+   (: "all" '("a.out" "b.out"))
+   (-> ".in" ".out"
+       (serial-recipe (~ "mkdir busy && sleep 0.2 && rmdir busy")))
+   (execute #:exit? #f)))
+
 (test-assert "Other recipes do run at the same time as a serial one."
   (in-temp-dir
    (use-real-system!)

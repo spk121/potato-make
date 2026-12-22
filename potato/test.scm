@@ -50,6 +50,10 @@
 (define with-captured-output
   (@@ (potato try-compile) with-captured-output))
 
+;; Restores all makevars once a thunk returns.
+(define with-makevars
+  (@@ (potato try-compile) with-makevars))
+
 (define (note! key value)
   "Keep VALUE with the result of the current test, for the test runner
 to report."
@@ -89,18 +93,36 @@ probe itself writes: any other target may be a real part of the build."
 
 (define (probe try target options)
   "Call TRY, which is try-compile or try-run, on TARGET.  What the
-build writes is noted with the result of the current test."
+recipes write is noted with the result of the current test and, apart
+from it, so are the messages about the build.  Those show the commands,
+which may well contain the very text that a diagnostic is to match."
+  (remove-stale-target target options)
+  (let ((messages '()))
+    (parameterize ((message-receiver
+                    (lambda (text)
+                      (set! messages (cons text messages))
+                      (note! 'build-messages
+                             (string-concatenate-reverse messages)))))
+      (apply try target
+             #:output (lambda (text) (note! 'build-output text))
+             (without-options options '(#:output #:fresh?))))))
+
+(define (call-with-receiver options thunk)
+  "Call THUNK, which runs a probe.  When it is over, and nothing is
+being captured any more, pass the output of the build to the receiver
+among the OPTIONS, if any."
   (let ((receiver (option options #:output #f)))
-    (remove-stale-target target options)
-    (apply try target
-           #:output (lambda (text)
-                      (note! 'build-output text)
-                      (when receiver
-                        (receiver text)))
-           (without-options options '(#:output #:fresh?)))))
+    (dynamic-wind
+      (const #t)
+      thunk
+      (lambda ()
+        (let ((text (test-result-ref (test-runner-current) 'build-output)))
+          (when (and receiver text)
+            (receiver text)))))))
 
 (define (compiles? target . options)
-  (probe try-compile target options))
+  (call-with-receiver options
+    (lambda () (probe try-compile target options))))
 
 (define (fails-to-compile? target . options)
   "True if a recipe failed when building TARGET and, if there is a
@@ -109,7 +131,7 @@ expression."
   (let ((diagnostic (option options #:diagnostic #f))
         (failures (recipe-failure-count)))
     (cond
-     ((probe try-compile target (without-options options '(#:diagnostic)))
+     ((apply compiles? target (without-options options '(#:diagnostic)))
       (note! 'reason "The build succeeded.")
       #f)
      ((= failures (recipe-failure-count))
@@ -133,12 +155,14 @@ build failed or the program did."
          (passed?
           ;; The output of the build is captured separately, inside of
           ;; this, so what is left is that of the program.
-          (with-captured-output
-           (lambda (text)
-             (set! output text)
-             (note! 'program-output text))
-           (lambda ()
-             (probe try-run target options)))))
+          (call-with-receiver options
+            (lambda ()
+              (with-captured-output
+               (lambda (text)
+                 (set! output text)
+                 (note! 'program-output text))
+               (lambda ()
+                 (probe try-run target options)))))))
     (and passed? output)))
 
 (define (runs? target . options)
@@ -281,6 +305,7 @@ lines that it writes.  PATTERN is only for the report."
      ((assq 'expected-value alist)
       (when-noted 'actual-value
                   (lambda (value) (format #t "  actual: ~s~%" value)))))
+    (when-noted 'build-messages (print-output "build"))
     (when-noted 'build-output (print-output "build output"))
     (when-noted 'program-output (print-output "program output"))))
 
@@ -349,7 +374,13 @@ NAME, and returns #t if none failed."
                       (+ (test-runner-fail-count runner)
                          (test-runner-xpass-count runner)))))
       (let ((before (failures)))
-        (test-group name (thunk))
+        ;; What a suite sets up is its own.  Otherwise, a rule of one
+        ;; suite would add to a rule for the same target in the next.
+        (call-with-local-rules
+         (lambda ()
+           (with-makevars '()
+             (lambda ()
+               (test-group name (thunk))))))
         (= before (failures)))))
   (define (suite)
     (let ((current (test-runner-current)))
@@ -384,7 +415,8 @@ instead."
                     (unless (test-suite? suite)
                       (scm-error 'wrong-type-arg "execute-tests"
                                  "Not a test suite: ~S" (list suite) #f))
-                    (and (suite) passed?))
+                    ;; Even if a runner is active, this one gets its own.
+                    (and (test-with-runner #f (suite)) passed?))
                   #t
                   suites))))
     (if exit?
@@ -426,11 +458,19 @@ and exits."
                      "'")))
 
 (define (added-directories path variable defaults)
-  "The directories in PATH that another Guile wouldn't search by
-itself: they are neither in the environment VARIABLE nor in DEFAULTS."
-  (let ((known (append (parse-path (or (getenv variable) ""))
-                       (filter string? defaults))))
-    (remove (lambda (dir) (member dir known)) path)))
+  "The directories that have to be put in front of the search path of
+another Guile, which consists of those in the environment VARIABLE and
+then of DEFAULTS, for it to search the same directories as PATH in the
+same order."
+  (let ((base (append (parse-path (or (getenv variable) ""))
+                      (filter string? defaults)))
+        (path (delete-duplicates path)))
+    (let loop ((count 0))
+      (let ((added (take path count)))
+        (if (or (= count (length path))
+                (equal? path (delete-duplicates (append added base))))
+            added
+            (loop (1+ count)))))))
 
 (define (guile-command)
   "The words that start another Guile that finds the same modules as
@@ -455,25 +495,20 @@ this one."
   "A list of KEY=VALUE strings: the makevars that were set on the
 command line, as POSIX make would pass them on, and then MAKEVARS.
 Each of MAKEVARS is the name of a makevar or a pair of a name and a
-value."
-  (let ((listed (map (lambda (entry)
-                       (if (pair? entry)
-                           entry
-                           (cons entry (reference entry #f))))
-                     makevars))
-        (command-line
-         (filter-map (lambda (entry)
-                       ;; Each value is a pair of the value proper and
-                       ;; a priority, which is 2 for the command line.
-                       (and (eqv? 2 (cddr entry))
-                            (cons (car entry) (cadr entry))))
-                     (hash-map->list cons %makevars))))
+value.  The value of a makevar is the one that it has in this build,
+even if the script has overridden the command line."
+  (define (name entry)
+    (if (pair? entry) (car entry) entry))
+  (let ((listed (map name makevars)))
     (map (lambda (entry)
-           (string-append (car entry) "=" (cdr entry)))
-         (append (sort (remove (lambda (entry) (assoc (car entry) listed))
-                               command-line)
-                       (lambda (a b) (string<? (car a) (car b))))
-                 listed))))
+           (string-append (name entry) "="
+                          (if (pair? entry)
+                              (cdr entry)
+                              (reference entry #f))))
+         (append (sort (remove (lambda (key) (member key listed))
+                               (command-line-makevars))
+                       string<?)
+                 makevars))))
 
 (define (test-command suite makevars arguments)
   "The shell command that runs SUITE in another Guile."
@@ -516,6 +551,9 @@ value.  ARGUMENTS is a list of further command-line options for it."
   (target-rule target prerequisites
                ;; The probes of different suites may well use the same
                ;; files, so only one test rule may run at a time.
-               (serial-recipe
-                (string-compose
-                 (lambda () (test-command suite makevars arguments))))))
+               ;; There may be a file called "check", but that doesn't
+               ;; mean that the tests have been run.
+               (phony-recipe
+                (serial-recipe
+                 (string-compose
+                  (lambda () (test-command suite makevars arguments)))))))

@@ -34,6 +34,8 @@
            continue-on-error-compose ~k
            ignore-error-compose   ~-
            serial-recipe
+           phony-recipe
+           call-with-local-rules
            ))
 
 
@@ -156,6 +158,13 @@ it is evaluated."
 must not run at the same time as any other recipe marked so.  Returns
 RECIPE."
   (set-procedure-property! (cdr recipe) 'potato-serial #t)
+  recipe)
+
+(define (phony-recipe recipe)
+  "Mark RECIPE, which was made by one of the compose helpers, as one that
+doesn't make the file that its target is named after.  Its target is
+never up to date, even if there is such a file.  Returns RECIPE."
+  (set-procedure-property! (cdr recipe) 'potato-phony #t)
   recipe)
 
 (define (regular-file? filename)
@@ -315,6 +324,17 @@ the built-in rules, in the order they were defined."
 
 ;; Alias
 (define -> suffix-rule)
+
+(define (call-with-local-rules thunk)
+  "Call THUNK, and then forget the rules that it has registered."
+  (let ((target-rules %target-rules)
+        (suffix-rules %suffix-rules))
+    (dynamic-wind
+      (const #t)
+      thunk
+      (lambda ()
+        (set! %target-rules target-rules)
+        (set! %suffix-rules suffix-rules)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; NODE STRUCT AND METHODS
@@ -519,22 +539,87 @@ once a source has been selected."
       #f
       #t))
 
+(define (node-recipes node)
+  "The recipes that make NODE, whose children have been decided."
+  (cond
+   ((using-target-rule? node)
+    (target-rule-get-recipes (car (node-get-rules node))))
+   ((and (using-suffix-rules? node)
+         (selected-suffix-source node))
+    => (lambda (source)
+         ;; There is one suffix rule per child, in the same order.
+         (suffix-rule-get-recipes
+          (list-ref (node-get-rules node)
+                    (list-index (lambda (child) (eq? child source))
+                                (node-get-children node))))))
+   (else '())))
+
+(define (recipe-marked? node mark)
+  "True if a recipe of NODE has been marked with the procedure property
+MARK."
+  (any (lambda (recipe)
+         (and (procedure? (cdr recipe))
+              (procedure-property (cdr recipe) mark)))
+       (node-recipes node)))
+
+(define (serial-node? node)
+  (recipe-marked? node 'potato-serial))
+
+;; Files that were written just before this build.  All that is made
+;; from them is made again, whatever the time stamps say: they may be
+;; too coarse to tell, or wrong.
+(define %changed-files '())
+;; Whether each node is one of those files or is made from one.
+(define %changed-nodes (make-hash-table))
+
+(define (same-file? a b)
+  (or (string=? a b)
+      (let ((a (stat a #f))
+            (b (stat b #f)))
+        (and a b
+             (= (stat:dev a) (stat:dev b))
+             (= (stat:ino a) (stat:ino b))))))
+
+(define (changed? node)
+  "True if NODE, which has been decided, is one of the files that were
+written just before this build, or is made from one."
+  (and (not (null? %changed-files))
+       (let ((entry (hashq-get-handle %changed-nodes node)))
+         (if entry
+             (cdr entry)
+             (let ((result
+                    (or (any (lambda (file)
+                               (same-file? file (node-get-name node)))
+                             %changed-files)
+                        (any changed? (used-children node)))))
+               (hashq-set! %changed-nodes node result)
+               result)))))
+
+(define (used-children node)
+  "The children that NODE is made from.  Of the sources of a suffix
+node, that is only the selected one."
+  (if (using-suffix-rules? node)
+      (let ((source (selected-suffix-source node)))
+        (if source
+            (cons source (node-get-extras node))
+            '()))
+      (node-get-children node)))
+
 (define (up-to-date? node)
   "Checks if node is up to date:
+- it isn't phony
+- none of its children is made from a file that was just written
 - it has children
 - it has an mtime
 - all its children, and extra children, have mtimes
 - none of its children, or extra children, has a later mtime than its own
 
 Of the children of a suffix node, only the selected source counts."
-  (let ((children (if (using-suffix-rules? node)
-                      (let ((source (selected-suffix-source node)))
-                        (if source
-                            (cons source (node-get-extras node))
-                            '()))
-                      (node-get-children node)))
+  (let ((children (used-children node))
         (parent-mtime (node-get-mtime node)))
-    (if (or (null? children) (not (integer? parent-mtime)))
+    (if (or (null? children) (not (integer? parent-mtime))
+            (recipe-marked? node 'potato-phony)
+            (any changed? children))
         ;; Targets without children are always rebuilt.
         ;; Targets without mtimes are always rebuilt.
         #f
@@ -762,8 +847,14 @@ the others are still there to be found by whoever tidies up."
 (define (out spec . args)
   "Like (out SPEC ARGS ...), by way of the output queue.  Only
 the controlling thread may call this."
-  (enqueue-output! 'out (apply format #f spec args))
-  (flush-output!))
+  (let ((text (apply format #f spec args))
+        (receiver (message-receiver)))
+    (cond
+     (receiver
+      (receiver text))
+     (else
+      (enqueue-output! 'out text)
+      (flush-output!)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; COMMANDS
@@ -876,14 +967,6 @@ command, or #f if it couldn't be started."
 (define (slot-available?)
   "True if another job may be started."
   (< %running-jobs %jobs))
-
-(define (serial-node? node)
-  "True if NODE has a target rule with a serial recipe."
-  (and (using-target-rule? node)
-       (any (lambda (recipe)
-              (and (procedure? (cdr recipe))
-                   (procedure-property (cdr recipe) 'potato-serial)))
-            (target-rule-get-recipes (car (node-get-rules node))))))
 
 (define (must-wait-its-turn? node)
   "True if NODE has a serial recipe, and so does a running job."
@@ -1720,8 +1803,9 @@ more is to be started after that."
 
 (define %build-active? #f)
 
-(define (probe-build root)
-  "Build ROOT as a probe, regardless of dry-run and global ignore-errors."
+(define* (probe-build root #:optional (changed-files '()))
+  "Build ROOT as a probe, regardless of dry-run and global ignore-errors.
+Whatever is made from CHANGED-FILES is made again."
   (when %build-active?
     (error "probe-build cannot run inside a recipe"))
   (let ((no-execution? %no-execution?)
@@ -1729,11 +1813,15 @@ more is to be started after that."
     (dynamic-wind
       (lambda ()
         (set! %no-execution? #f)
-        (set! %ignore-errors? #f))
+        (set! %ignore-errors? #f)
+        (set! %changed-files changed-files)
+        (hash-clear! %changed-nodes))
       (lambda () (build root))
       (lambda ()
         (set! %no-execution? no-execution?)
-        (set! %ignore-errors? ignore-errors?)))))
+        (set! %ignore-errors? ignore-errors?)
+        (set! %changed-files '())
+        (hash-clear! %changed-nodes)))))
 
 (define* (build root #:optional (nodes (make-hash-table)))
   (let ((was-active? %build-active?))

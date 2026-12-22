@@ -20,8 +20,7 @@ passed and its output."
   (let* ((passed? #f)
          (output (with-output-to-string
                    (lambda ()
-                     (test-with-runner #f
-                       (set! passed? (execute-tests suite #:exit? #f)))))))
+                     (set! passed? (execute-tests suite #:exit? #f))))))
     (list passed? output)))
 
 (define-syntax-rule (run-tests body ...)
@@ -109,6 +108,17 @@ passed and its output."
      (and (not (passed? result))
           (output-has? result "doesn't match" "no such header")))))
 
+(test-assert "A diagnostic isn't looked for in the command."
+  (in-temp-dir
+   (init "--verbosity=3")
+   (:= FLAG "-Werror=vla")
+   (: "probe" '() (~ "echo other trouble; : " (lambda () ($ FLAG)) "; false"))
+   (let ((result (run-tests (test-compile-error "fails" "probe"
+                                                #:diagnostic "vla"))))
+     (and (not (passed? result))
+          ;; The command is still in the report.
+          (output-has? result "doesn't match" "-Werror=vla")))))
+
 (test-assert "test-compile-error isn't satisfied by a missing rule or file."
   (in-temp-dir
    (init)
@@ -186,6 +196,16 @@ passed and its output."
 (test-assert "test-run-match fails if the program does."
   (not (passed? (match-run ("one") "echo one; exit 1"))))
 
+(test-equal "A receiver that prints doesn't add to the output of the program."
+  '(#t #t)
+  (in-temp-dir
+   (init "--verbosity=0")
+   (: "probe" '("probe.in") "echo building" script)
+   (let ((result (run-tests
+                  (test-run-equal "says" "hi\n" "probe" #:source "probe.in"
+                                  #:contents "echo hi" #:output display))))
+     (list (passed? result) (string=? (cadr result) "building\n")))))
+
 ;;;;;;;;;;;;;;;;
 ;; Stale targets
 
@@ -254,6 +274,41 @@ passed and its output."
       (and (not (passed? result))
            (output-has? result "FAIL: one: a" "PASS: two: b")))))
 
+(test-assert "The rules and makevars of a suite are its own."
+  (in-temp-dir
+   (init)
+   (:= WORD "before")
+   (: "common" '() #t)
+   (let ()
+     (define-test-suite one "one"
+       (:= WORD "during")
+       (: "probe" '("common" "first.in") #t)
+       (test-compile "builds" "probe" #:source "first.in" #:contents "")
+       (delete-file "first.in"))
+     (define-test-suite two "two"
+       (test-equal "word" "before" ($ WORD))
+       (: "probe" '("common") #t)
+       (test-compile "builds" "probe"))
+     (passed? (run (list one two))))))
+
+(test-equal "execute-tests always uses runners of its own."
+  '(#f 1 0)
+  (let ((outer (test-runner-null))
+        (made 0)
+        (result #t))
+    (define-test-suite bad "bad" (test-assert #f))
+    (init "--verbosity=0")
+    (with-output-to-string
+      (lambda ()
+        (test-with-runner outer
+          (set! result
+            (execute-tests bad #:exit? #f
+                           #:runner-factory
+                           (lambda ()
+                             (set! made (1+ made))
+                             (potato-test-runner)))))))
+    (list result made (test-runner-fail-count outer))))
+
 (test-equal "execute-tests exits by default."
   '(0 1)
   (let ()
@@ -263,7 +318,7 @@ passed and its output."
       (catch 'quit
         (lambda ()
           (with-output-to-string
-            (lambda () (test-with-runner #f (execute-tests suite)))))
+            (lambda () (execute-tests suite))))
         (lambda (key status) status)))
     (init "--verbosity=0")
     (list (status good) (status bad))))
@@ -343,6 +398,33 @@ passed and its output."
    (let ((result (run-script "check-script")))
      (and (eqv? 0 (car result))
           (output-has? result "PASS: script: runs")))))
+
+(test-assert "A test rule runs even if there is a file with its name."
+  (in-temp-dir
+   (write-project)
+   (touch "library" 1000)
+   (touch "check" 4000000000)
+   (output-has? (run-script "check" "MODE=good") "PASS: first: mode")))
+
+(test-equal "A makevar from the command line has the value of the build."
+  "A=1 B=script C=listed"
+  (begin
+    (init "A=1" "B=2" "C=3")
+    (:= B "script")
+    (string-join ((@@ (potato test) forwarded-makevars) '(("C" . "listed"))))))
+
+(test-equal "The order of the load path is kept."
+  '(("/new") ("/b") () ("/b" "/x"))
+  (begin
+    (setenv "POTATO_TEST_PATH" "/a:/b")
+    (let ((result
+           (map (lambda (path)
+                  ((@@ (potato test) added-directories)
+                   path "POTATO_TEST_PATH" '("/x")))
+                '(("/new" "/a" "/b" "/x") ("/b" "/a" "/x") ("/a" "/b" "/x")
+                  ("/b" "/x" "/a")))))
+      (unsetenv "POTATO_TEST_PATH")
+      result)))
 
 (test-assert "The verbosity is passed on."
   (in-temp-dir

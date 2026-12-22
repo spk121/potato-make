@@ -87,7 +87,11 @@
             (lambda (key . args)
               (format (current-error-port) "try-compile: ~a~%" args)
               #f))
-          (with-makevars makevars (lambda () (probe-build target)))))))
+          (with-makevars
+           makevars
+           (lambda ()
+             (probe-build target
+                          (if (or contents copy-from) (list source) '()))))))))
 
 (define (with-environment variables thunk)
   (for-each
