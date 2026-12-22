@@ -1,5 +1,18 @@
 Potato Make NEWS -- history of user-visible changes.
 
+Unreleased
+==========
+
+* New features
+
+  - The new module (potato try-compile) builds a target, and optionally
+    runs it, to find out whether that works.
+  - The new module (potato test) is for writing compilation tests with
+    SRFI-64.  It has assertions such as test-compile and test-run,
+    test suites, a test runner that shows the output of the compiler
+    when a test fails, and test-rule, which runs suites as part of a
+    build.
+
 Version 1.0.2
 =============
 

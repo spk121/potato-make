@@ -26,6 +26,8 @@
            prerequisites       $^ $$^
            build
            probe-build
+           current-verbosity
+           recipe-failure-count
            string-compose         ~
            silent-compose         ~@
            always-execute-compose ~+
@@ -45,6 +47,18 @@
 (define %verbosity 2)
 (define %ascii? #f)
 (define %top-level-targets '())
+;; How many recipes have failed so far, not counting ignored failures.
+(define %recipe-failures 0)
+
+(define (current-verbosity)
+  "The output level: 0 = silent, 1 = terse, 2 = default, 3 = verbose."
+  %verbosity)
+
+(define (recipe-failure-count)
+  "The number of recipes that have failed since this module was loaded,
+not counting ignored failures.  If a build fails and this number is
+still the same, it failed for want of a rule or a file."
+  %recipe-failures)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; HELPER FUNCTIONS
@@ -1001,8 +1015,10 @@ there."
         #t)
        ((eq? 'continue-on-error opt)
         ;; Keep going, but don't forget this recipe failure.
+        (set! %recipe-failures (1+ %recipe-failures))
         (job-set-deferred-failure! job #t))
        (else
+        (set! %recipe-failures (1+ %recipe-failures))
         (job-set-failed! job #t))))))
 
 (define (command-finished! job passed? on-finish)
